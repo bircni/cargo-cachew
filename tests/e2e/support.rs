@@ -10,6 +10,8 @@ pub struct Workspace {
 }
 
 pub struct Output {
+    /// Shows the signal if the process was killed.
+    pub status: std::process::ExitStatus,
     pub success: bool,
     pub stdout: String,
     pub stderr: String,
@@ -20,8 +22,8 @@ impl Output {
     pub fn assert_ok(&self, expected: &[&str]) {
         assert!(
             self.success,
-            "must succeed:\n{}{}",
-            self.stdout, self.stderr
+            "must succeed, but {}:\n{}{}",
+            self.status, self.stdout, self.stderr
         );
         self.assert_has(expected);
     }
@@ -31,7 +33,8 @@ impl Output {
         for text in expected {
             assert!(
                 self.stderr.contains(text),
-                "missing {text:?} in:\n{}",
+                "missing {text:?} ({}) in:\n{}",
+                self.status,
                 self.stderr
             );
         }
@@ -109,9 +112,10 @@ impl Workspace {
             .output()
             .unwrap();
         Output {
+            status: output.status,
             success: output.status.success(),
-            stdout: String::from_utf8(output.stdout).unwrap(),
-            stderr: String::from_utf8(output.stderr).unwrap(),
+            stdout: plain(&output.stdout),
+            stderr: plain(&output.stderr),
         }
     }
 }
@@ -171,4 +175,15 @@ pub fn git(dir: &Path, args: &[&str]) {
         .status()
         .unwrap();
     assert!(status.success(), "git {args:?} failed");
+}
+
+/// The text without colors, which CI turns on.
+fn plain(output: &[u8]) -> String {
+    let text = std::str::from_utf8(output).unwrap();
+    let mut parts = text.split("\u{1b}[");
+    let first = parts.next().unwrap_or_default().to_owned();
+    parts.fold(first, |text, part| {
+        let end = part.find(|char: char| char.is_ascii_alphabetic());
+        text + end.map_or("", |end| &part[end + 1..])
+    })
 }

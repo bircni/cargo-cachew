@@ -19,7 +19,8 @@ if (-not (Get-Command cargo-verset -ErrorAction SilentlyContinue)) {
 }
 
 $version = git cliff --bumped-version
-$current_version = git describe --tags
+# There is no tag before the first release
+$current_version = git describe --tags 2>$null
 # Check if the version is already the same as the current version
 if ($version -eq $current_version) {
     Write-Host "Version is already set to $version. No changes made."
@@ -49,7 +50,7 @@ git commit -m "release($version)"
 git tag -a $version -m "Release $version" 
 
 Write-Host "Changes committed and tagged with version $version."
-Write-Host "Please push the changes to the remote repository and publish the crate."
+Write-Host "Please push the changes to the remote repository."
 
 $push_confirmation = Read-Host "Do you want to push the changes? (y/n)"
 if ($push_confirmation -eq 'y') {
@@ -61,12 +62,4 @@ else {
     exit 0
 }
 
-$publish_confirmation = Read-Host "Do you want to publish the crate? (y/n)"
-if ($publish_confirmation -eq 'y') {
-    cargo publish
-    Write-Host "Crate published successfully."
-}
-else {
-    Write-Host "Crate not published. Exiting."
-    exit 0
-}
+Write-Host "The release workflow publishes the crate to crates.io."

@@ -10,8 +10,10 @@ readme = "README.md"
 categories = ["development-tools::cargo-plugins", "caching"]
 keywords = ["cargo", "cache", "test", "ci", "plugin"]
 exclude = [
+    ".cachew.example.toml",
     ".github/*",
     "action.yml",
+    "assets/*",
     "cliff.toml",
     "deny.toml",
     "scripts/*",

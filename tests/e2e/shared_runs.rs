@@ -50,12 +50,10 @@ fn cached_packages_are_skipped_inside_a_shared_run() {
         "app must be skipped: {}",
         output.stdout
     );
-    assert_eq!(
-        output.stdout.matches("cli/src/lib.rs - (line 1)").count(),
-        1
-    );
+    let stdout = output.stdout.replace('\\', "/");
+    assert_eq!(stdout.matches("cli/src/lib.rs - (line 1)").count(), 1);
     assert!(
-        !output.stdout.contains("app/src/lib.rs - "),
+        !stdout.contains("app/src/lib.rs - "),
         "app doctests must be skipped"
     );
 }

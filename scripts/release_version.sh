@@ -20,7 +20,8 @@ fi
 
 # Get the bumped version from git-cliff
 version=$(git-cliff --bumped-version)
-current_version=$(git describe --tags)
+# There is no tag before the first release
+current_version=$(git describe --tags 2>/dev/null || true)
 
 # if the version is the same as the current version, exit
 if [ "$version" == "$current_version" ]; then
@@ -63,10 +64,4 @@ fi
 git push --follow-tags
 echo "Changes pushed successfully."
 
-echo "Do you want to publish the crate? (y/n)"
-read -r answer
-if [ "$answer" != "y" ]; then
-    echo "Crate not published. Exiting."
-    exit 0
-fi
-cargo publish
+echo "The release workflow publishes the crate to crates.io."

@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="https://raw.githubusercontent.com/bircni/cargo-cachew/main/assets/icon.svg" width="160" alt="A sneezing cashew">
+</p>
+
 # cargo-cachew
 
 A task cache for Cargo workspaces, similar to what nx does for JavaScript. It skips the tests,
@@ -18,7 +22,7 @@ above: on a hit, neither the compiler nor the tests start. On a miss it runs pla
 ## Usage
 
 ```sh
-cargo install --path .
+cargo install cargo-cachew
 
 cargo cachew run test                       # all workspace members
 cargo cachew run clippy test -p core        # several tasks, one package
@@ -88,8 +92,9 @@ for example in a nightly CI job, to find inputs that were not declared.
 
 ## Configuration
 
-`.cachew.toml` in the workspace root is optional and meant to be committed. Besides the inputs
-above, it has these settings:
+`.cachew.toml` in the workspace root is optional and meant to be committed.
+[`.cachew.example.toml`](https://github.com/bircni/cargo-cachew/blob/main/.cachew.example.toml)
+explains every setting. Besides the inputs above, these are the main ones:
 
 ```toml
 [tasks.test]                      # arguments that are always added

@@ -9,6 +9,9 @@ permissions:
   contents: read
 
 jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
   build:
     name: Build ${{ matrix.target }}
     strategy:
@@ -60,7 +63,7 @@ jobs:
 
   release:
     name: Release
-    needs: build
+    needs: [ci, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -75,3 +78,41 @@ jobs:
           files: |
             binaries/**/*.zip
             binaries/**/*.tar.gz
+
+  # Uses trusted publishing, so there is no token to store. crates.io has to know this
+  # repository, the file name `deploy.yml` and the environment `release`.
+  publish:
+    name: Publish to crates.io
+    needs: [ci, build]
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      VERSION: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+      - name: Compare the tag with Cargo.toml
+        run: cargo metadata --no-deps --format-version 1 | jq -e --arg version "$VERSION" '.packages[0].version == $version'
+      # The first version of a crate can only be published by hand, and a job can be run again.
+      - name: Check whether the version exists
+        id: check
+        run: |
+          status=$(curl -sS --retry 3 -o versions -w '%{http_code}' https://index.crates.io/ca/rg/cargo-cachew)
+          if [ "$status" = 200 ] && jq -e --arg version "$VERSION" 'select(.vers == $version)' versions > /dev/null; then
+            echo "$VERSION is already on crates.io"
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          fi
+          rm versions
+      - uses: rust-lang/crates-io-auth-action@v1
+        id: auth
+        if: steps.check.outputs.exists != 'true'
+      - name: cargo publish
+        if: steps.check.outputs.exists != 'true'
+        run: cargo publish --locked
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}

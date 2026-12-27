@@ -1,0 +1,57 @@
+# All settings of cargo-cachew. Every one of them is optional.
+#
+# Copy what you need to `.cachew.toml` in the workspace root and commit that file.
+# Environment variables such as CACHEW_S3_BUCKET override it.
+
+# Files outside of the packages that all of them depend on, relative to the workspace root.
+inputs = ["testdata/**/*"]
+# Environment variables that change results. A trailing `*` matches a prefix.
+env = ["TZ", "MY_APP_*"]
+
+# Arguments that are always added to a built-in task: test, nextest, clippy, check or build.
+[tasks.test]
+args = ["--all-features"]
+
+[tasks.clippy]
+args = ["--all-targets", "--", "-D", "warnings"]
+
+# A custom task, which runs once per package: `cargo cachew run docs`.
+[tasks.docs]
+command = ["cargo", "doc", "--no-deps", "-p", "{package}"]
+
+# Settings for the package named `core`. Packages that depend on it inherit `inputs` and `env`.
+[packages.core]
+# Relative to the package.
+inputs = ["../proto/**/*.proto"]
+env = ["DATABASE_URL"]
+# Tasks that always run, for example because they use the network. `true` means all tasks.
+no-cache = ["test"]
+
+[packages.app]
+# Also remember single tests. Only for `nextest`, and only on macOS. See the README first.
+test-cases = true
+
+[cache]
+# Relative to the workspace root. The default is the cache directory of the user.
+dir = "/var/cache/cachew"
+# The least recently used results are deleted above this size.
+max-size-mb = 5000
+
+# Shares results between machines through a bucket.
+[s3]
+bucket = "my-cache"
+# For RustFS, MinIO, R2 and others. The default is AWS.
+endpoint = "https://s3.example.com"
+region = "us-east-1"
+prefix = "cachew"
+# Whoever can upload can fake a passing test, so leave this off here and set
+# CACHEW_S3_WRITE=1 in trusted CI jobs instead.
+write = false
+
+# Do not put keys here. Use AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, or a file named
+# `.cachew.local.toml` that git ignores. It can have [cache] and [s3], and overrides this file:
+#
+# [s3]
+# access-key-id = "..."
+# secret-access-key = "..."
+# session-token = "..."  # only for temporary keys

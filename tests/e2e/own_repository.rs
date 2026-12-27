@@ -33,16 +33,32 @@ fn works_on_its_own_repository() {
         dir: TempDir::new().unwrap(),
         cache: TempDir::new().unwrap(),
     };
-    for file in ["Cargo.toml", "Cargo.lock", "README.md", "clippy.toml"] {
+    for file in [
+        "Cargo.toml",
+        "Cargo.lock",
+        "README.md",
+        "clippy.toml",
+        ".cachew.example.toml",
+    ] {
         copy_file(&repository.join(file), &workspace.path().join(file));
     }
     for dir in ["src", "tests"] {
         copy_dir(&repository.join(dir), &workspace.path().join(dir));
     }
-    // Keeps the compiled dependencies for the next time.
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("own-repository");
+    // Cargo would take this for the same package and replace its build in the shared directory.
+    let manifest = fs::read_to_string(repository.join("Cargo.toml")).unwrap();
+    let version = format!("version = \"{}\"", env!("CARGO_PKG_VERSION"));
+    assert!(manifest.contains(&version), "{version} must be there");
+    let manifest = manifest.replacen(&version, "version = \"0.0.0-copy\"", 1);
+    workspace.write("Cargo.toml", &manifest);
+    // Reuses the dependencies that were already compiled to run this test, but not the place for
+    // binaries, because the other tests are using the one there.
+    let temporary = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let build = temporary.parent().unwrap();
+    let target = temporary.join("own-repository");
     let env = [
         ("CARGO_BUILD_TARGET_DIR", target.to_str().unwrap()),
+        ("CARGO_BUILD_BUILD_DIR", build.to_str().unwrap()),
         ("CARGO_NET_OFFLINE", "false"),
     ];
     let test = ["run", "test", "--", "--bins"];

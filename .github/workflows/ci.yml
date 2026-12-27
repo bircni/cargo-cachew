@@ -7,6 +7,9 @@ on:
   pull_request:
     branches:
       - main
+  # The release workflow runs all of this first.
+  workflow_call:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -29,10 +32,12 @@ jobs:
 
   test:
     name: Test
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # macOS and Windows only run for releases and when started by hand.
+        os: ${{ fromJSON((github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && '["ubuntu-latest", "macos-latest", "windows-latest"]' || '["ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6

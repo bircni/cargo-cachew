@@ -1,9 +1,7 @@
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashMap},
-    env,
-    fmt::Write as _,
-    fs, io,
+    env, fs, io,
     path::{Component, Path},
 };
 
@@ -15,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     config::{FILE, LOCAL_FILE},
     store::Local,
+    summary::Reason,
     workspace::{Workspace, cargo_config_files},
 };
 
@@ -123,26 +122,38 @@ impl Key {
         Self::new(inputs).hash
     }
 
-    /// Describes what changed since `previous`, naming at most three inputs.
-    pub fn explain(&self, previous: Option<&Self>) -> String {
+    /// The hash for results that are only valid in one folder.
+    pub fn in_folder(&self, folder: &Path) -> String {
+        let mut inputs = self.inputs.clone();
+        inputs.insert("folder".to_owned(), hash(&folder.to_string_lossy()));
+        Self::new(inputs).hash
+    }
+
+    /// Describes what changed since the last success.
+    pub fn explain(&self, previous: Option<&Self>) -> Reason {
         let Some(previous) = previous else {
-            return "never succeeded here".to_owned();
+            return Reason::new("no earlier success to compare with");
         };
         let labels: BTreeSet<_> = self.inputs.keys().chain(previous.inputs.keys()).collect();
-        let changed: Vec<_> = labels
+        let changes: Vec<_> = labels
             .into_iter()
-            .filter(|&label| self.inputs.get(label) != previous.inputs.get(label))
-            .map(String::as_str)
+            .filter_map(
+                |label| match (previous.inputs.get(label), self.inputs.get(label)) {
+                    (None, _) => Some(format!("{label} (new)")),
+                    (_, None) => Some(format!("{label} (removed)")),
+                    (old, new) => (old != new).then(|| label.clone()),
+                },
+            )
+            // The previous key can come from a remote, so keep it from controlling the terminal.
+            .map(|label| label.replace(char::is_control, "?"))
             .collect();
-        let (shown, rest) = changed.split_at(changed.len().min(3));
-        if shown.is_empty() {
-            return "entry is no longer cached".to_owned();
+        if changes.is_empty() {
+            return Reason::new("same inputs, but no usable result is cached");
         }
-        let mut text = format!("changed: {}", shown.join(", "));
-        if !rest.is_empty() {
-            let _ = write!(text, " and {} more", rest.len());
+        Reason {
+            text: "changed".to_owned(),
+            changes,
         }
-        text
     }
 }
 

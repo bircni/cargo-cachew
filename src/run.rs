@@ -8,22 +8,16 @@ use cargo_metadata::Package;
 
 use crate::{
     cli::RunArgs,
-    entry::{self, Artifact, Entry},
+    embedded::embeds_folder,
+    entry::{self, Entry},
     exec::{self, Log, Outcome, Stream},
     hook::{CaseSettings, Record, Session},
     key::{Key, KeyBuilder},
-    store::{Store, max_size_mb},
+    store::{Store, last_name, max_size_mb},
+    summary::{Reason, State, Summary},
     task::{Group, Task},
     workspace::{Workspace, hook_conflict},
 };
-
-#[derive(Default)]
-struct Summary {
-    cached: usize,
-    ran: usize,
-    failed: Vec<String>,
-    saved: Duration,
-}
 
 /// Runs the requested tasks and returns whether all of them succeeded.
 pub fn run(args: &RunArgs) -> anyhow::Result<bool> {
@@ -69,18 +63,11 @@ pub fn run(args: &RunArgs) -> anyhow::Result<bool> {
             eprintln!("warning: could not clean up the local cache: {error:#}");
         }
     }
-    eprintln!(
-        "cachew: {} cached, {} {}, {} failed, saved {:.1}s",
-        summary.cached,
-        summary.ran,
-        if args.dry_run { "to run" } else { "ran" },
-        summary.failed.len(),
-        summary.saved.as_secs_f64()
-    );
-    for failure in &summary.failed {
-        eprintln!("  failed: {failure}");
+    summary.print(args.dry_run);
+    if !args.dry_run {
+        summary.write_step_summary();
     }
-    Ok(summary.failed.is_empty())
+    Ok(summary.success())
 }
 
 /// A package whose tests have to run.
@@ -168,9 +155,7 @@ impl Runner<'_> {
             };
         if !complete {
             // Packages without a recorded failure may not have been tested at all.
-            summary
-                .failed
-                .push(format!("{} (stopped early, see above)", task.name));
+            summary.fail(format!("{} (stopped early, see above)", task.name));
             return Ok(());
         }
 
@@ -186,26 +171,29 @@ impl Runner<'_> {
             let own: Vec<_> = records
                 .extract_if(.., |record| record.package == package.name.as_str())
                 .collect();
+            let duration = own.iter().map(|record| record.duration).sum();
             // With retries, the last attempt at a test counts.
             let last: BTreeMap<_, _> = own
                 .iter()
                 .map(|record| (&record.test, record.success))
                 .collect();
             if !outcome.status.success() && last.values().any(|success| !success) {
-                self.fail(label, key.as_ref().filter(|_| verifying), summary)?;
+                let stale = key.as_ref().filter(|_| verifying);
+                summary.finish(&label, State::Failed, duration);
+                self.fail(label, stale.map(|key| key.hash.as_str()), summary)?;
                 continue;
             }
+            summary.finish(&label, State::Passed, duration);
             if own.iter().any(|record| !record.success) {
-                eprintln!("cachew: not caching {label}: it has flaky or unfinished tests");
+                summary.not_cached(&label, "it has flaky or unfinished tests");
                 continue;
             }
             let Some(key) = key else { continue };
             let now = keys.group_key(package, &key_command, packages).ok();
             if now.as_ref() != Some(&key) {
-                eprintln!("cachew: not caching {label}: its inputs changed while it ran");
+                summary.not_cached(&label, "its inputs changed while it ran");
                 continue;
             }
-            let duration = own.iter().map(|record| record.duration).sum();
             let log = match group {
                 Group::CargoTest => own.into_iter().flat_map(|record| record.log.0).collect(),
                 Group::Nextest => {
@@ -214,7 +202,8 @@ impl Runner<'_> {
                 }
             };
             let log = Log(log);
-            self.save(task, package, &key, duration, log, Vec::new());
+            let entry = Entry::new(key.hash.clone(), duration, log, Vec::new());
+            self.save(task, package, &key, &entry);
         }
         Ok(())
     }
@@ -293,7 +282,10 @@ impl Runner<'_> {
         let key_command = task.key_command_for(package);
         // Earlier tasks can change files, so hash everything again for each task.
         let key = self.checked_key(task, package, &label, || self.key(package, &key_command));
-        let hit = self.lookup(key.as_ref());
+        let mut hit = self.lookup(key.as_ref());
+        if let (None, Some(key), true) = (&hit, &key, task.collect_artifacts && !self.args.force) {
+            hit = self.store.get(&key.in_folder(self.workspace.root()));
+        }
         if self.use_hit(task, package, &label, key.as_ref(), hit.as_ref(), summary)?
             || self.args.dry_run
         {
@@ -305,12 +297,15 @@ impl Runner<'_> {
         let outcome = exec::run(process, task.collect_artifacts)?;
         let duration = start.elapsed();
         if !outcome.status.success() {
-            return self.fail(label, key.as_ref().filter(|_| hit.is_some()), summary);
+            summary.finish(&label, State::Failed, duration);
+            let stale = hit.as_ref().map(|hit| hit.key.as_str());
+            return self.fail(label, stale, summary);
         }
+        summary.finish(&label, State::Passed, duration);
         let Some(key) = key else { return Ok(()) };
         // A result only belongs to the key if the inputs stayed the same during the run.
         if self.key(package, &key_command).ok().as_ref() != Some(&key) {
-            eprintln!("cachew: not caching {label}: its inputs changed while it ran");
+            summary.not_cached(&label, "its inputs changed while it ran");
             return Ok(());
         }
         let files = if task.collect_artifacts {
@@ -324,7 +319,16 @@ impl Runner<'_> {
         } else {
             Vec::new()
         };
-        self.save(task, package, &key, duration, outcome.log, files);
+        // Without files, there is nothing that could contain a path.
+        let is_local =
+            !files.is_empty() && embeds_folder(&outcome.captured, self.workspace).unwrap_or(true);
+        let hash = if is_local {
+            key.in_folder(self.workspace.root())
+        } else {
+            key.hash.clone()
+        };
+        let entry = Entry::new(hash, duration, outcome.log, files);
+        self.save(task, package, &key, &entry);
         Ok(())
     }
 
@@ -370,53 +374,44 @@ impl Runner<'_> {
             if !self.args.dry_run {
                 self.reuse(task, package, key, entry)?;
             }
-            summary.cached += 1;
-            summary.saved += Duration::from_millis(entry.duration_ms);
+            summary.cached(label, Duration::from_millis(entry.duration_ms));
             return Ok(true);
         }
         if hit.is_some() {
             eprintln!("cachew: verify {label}");
+            summary.start(label, Reason::new("verifying the cached result"));
         } else {
-            eprintln!("cachew: run {label} ({})", self.reason(task, package, key));
+            let reason = self.reason(task, package, key);
+            eprintln!("cachew: run {label} ({})", reason.short());
+            summary.start(label, reason);
         }
-        summary.ran += 1;
         Ok(false)
     }
 
-    /// Reports a failure. `stale` is the key of a cached success that it disproves.
+    /// Reports a failure. `stale` is the hash of a cached success that it disproves.
     fn fail(
         &self,
         label: String,
-        stale: Option<&Key>,
+        stale: Option<&str>,
         summary: &mut Summary,
     ) -> anyhow::Result<()> {
-        if let Some(key) = stale {
-            self.store.local().remove(&key.hash)?;
-            summary.failed.push(format!(
+        if let Some(hash) = stale {
+            self.store.local().remove(hash)?;
+            summary.fail(format!(
                 "{label} (its cached success is stale: it is flaky or has an undeclared input)"
             ));
         } else {
-            summary.failed.push(label);
+            summary.fail(label);
         }
         Ok(())
     }
 
-    fn save(
-        &self,
-        task: &Task,
-        package: &Package,
-        key: &Key,
-        duration: Duration,
-        log: Log,
-        files: Vec<Artifact>,
-    ) {
-        self.store.put(&Entry {
-            key: key.hash.clone(),
-            duration_ms: u64::try_from(duration.as_millis()).unwrap_or(u64::MAX),
-            log,
-            files,
-        });
+    fn save(&self, task: &Task, package: &Package, key: &Key, entry: &Entry) {
+        self.store.put(entry);
         self.remember(task, package, key);
+        let project = self.workspace.project();
+        self.store
+            .share_last(&project, &package.name, &task.name, key);
     }
 
     fn key(&self, package: &Package, command: &[String]) -> anyhow::Result<Key> {
@@ -438,29 +433,28 @@ impl Runner<'_> {
         Ok(())
     }
 
-    fn reason(&self, task: &Task, package: &Package, key: Option<&Key>) -> String {
-        match key {
-            None => "caching is off".to_owned(),
-            Some(_) if self.args.force => "forced".to_owned(),
-            Some(key) => {
-                let root = self.workspace.root();
-                key.explain(
-                    self.store
-                        .local()
-                        .last(root, &package.name, &task.name)
-                        .as_ref(),
-                )
-            }
+    fn reason(&self, task: &Task, package: &Package, key: Option<&Key>) -> Reason {
+        let Some(key) = key else {
+            return Reason::new("caching is off");
+        };
+        if self.args.force {
+            return Reason::new("forced");
         }
+        let (package, task) = (&package.name, &task.name);
+        let last = self
+            .store
+            .local()
+            .last(&last_name(self.workspace.root().display(), package, task))
+            .or_else(|| {
+                self.store
+                    .shared_last(&self.workspace.project(), package, task)
+            });
+        key.explain(last.as_ref())
     }
 
     fn remember(&self, task: &Task, package: &Package, key: &Key) {
-        let root = self.workspace.root();
-        if let Err(error) = self
-            .store
-            .local()
-            .set_last(root, &package.name, &task.name, key)
-        {
+        let name = last_name(self.workspace.root().display(), &package.name, &task.name);
+        if let Err(error) = self.store.local().set_last(&name, key) {
             eprintln!("warning: could not write to the local cache: {error:#}");
         }
     }

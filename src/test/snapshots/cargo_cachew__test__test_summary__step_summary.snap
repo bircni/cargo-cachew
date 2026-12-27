@@ -1,0 +1,24 @@
+---
+source: src/test/test_summary.rs
+expression: summary.markdown()
+---
+### cachew
+
+1 cached, 4 ran, 1 failed, saved 1.5s
+
+- Failed: <code>test cli</code>
+
+| Task | Result | Time | Why it ran |
+|---|---|--:|---|
+| <code>test cli</code> | ❌ failed | 2.0s | caching is off |
+| <code>test web</code> | ⚠️ not finished | 0.0s | forced |
+| <code>test app</code> | ✅ passed | 0.2s | changed<br><code>core&#58;src/lib.rs</code><br><code>env&#58;TZ (new)</code> |
+| <code>test db</code> | ✅ passed<br>not cached: its inputs changed while it ran | 1.0s | forced |
+
+<details><summary>1 cached</summary>
+
+| Task | Time saved |
+|---|--:|
+| <code>test core</code> | 1.5s |
+
+</details>

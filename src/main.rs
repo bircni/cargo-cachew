@@ -12,6 +12,7 @@ use crate::{
 
 mod cli;
 mod config;
+mod embedded;
 mod entry;
 mod exec;
 mod hook;
@@ -19,6 +20,7 @@ mod key;
 mod reach;
 mod run;
 mod store;
+mod summary;
 mod task;
 #[cfg(test)]
 mod test;

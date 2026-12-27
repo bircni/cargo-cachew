@@ -39,6 +39,13 @@ cached, neither starts a build. The other tasks run once per package, like
 
 With nextest, a package is not cached if one of its tests only passed on a retry.
 
+If something has to run, cachew says which inputs changed since the last success, also if that was
+in another checkout of the same repository:
+
+```text
+cachew: run test app (changed: core:src/lib.rs, env:TZ (new))
+```
+
 Only successes are cached, and their output is printed again on a
 hit unless you pass `--no-replay`.
 
@@ -133,6 +140,9 @@ set in the configuration.
 - run: cargo cachew run clippy test
 ```
 
+Each run adds a report to the summary page of the job: what ran and why, how long it took, and how
+much time the cache saved. This needs no setup and works with S3 as well.
+
 ### S3
 
 | Variable | In `[s3]` | |
@@ -171,5 +181,9 @@ If the bucket is unreachable, the run continues with the local cache.
   any of them changes.
 - `build` restores binaries, examples and C libraries, but not Rust libraries or separate debug
   info. Cargo compiles those again when it needs them.
+- Results are shared between folders. Only binaries that embed the path of their folder, for example
+  with `env!("CARGO_MANIFEST_DIR")`, are built again in each folder. cachew does not notice paths
+  that a build script writes into generated code, that a macro reads by itself, or that come from
+  `env!("OUT_DIR")`; use `no-cache = ["build"]` then. Debug info keeps the original path.
 - Results are shared only between machines with the same platform, toolchain and Cargo
   configuration, including `~/.cargo/config.toml`.

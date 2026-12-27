@@ -69,12 +69,12 @@ impl S3 {
         }))
     }
 
-    fn object(&self, key: &str) -> String {
-        format!("{}/{key}.tar.zst", self.prefix.trim_matches('/'))
+    fn object(&self, name: &str) -> String {
+        format!("{}/{name}", self.prefix.trim_matches('/'))
     }
 
-    pub fn get(&self, key: &str) -> anyhow::Result<Option<Vec<u8>>> {
-        let object = self.object(key);
+    pub fn get(&self, name: &str) -> anyhow::Result<Option<Vec<u8>>> {
+        let object = self.object(name);
         let url = self
             .bucket
             .get_object(Some(&self.credentials), &object)
@@ -93,11 +93,11 @@ impl S3 {
         }
     }
 
-    pub fn put(&self, key: &str, bytes: &[u8]) -> anyhow::Result<()> {
+    pub fn put(&self, name: &str, bytes: &[u8]) -> anyhow::Result<()> {
         if !self.writable {
             return Ok(());
         }
-        let object = self.object(key);
+        let object = self.object(name);
         let url = self
             .bucket
             .put_object(Some(&self.credentials), &object)

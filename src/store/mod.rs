@@ -1,8 +1,8 @@
-use std::{cell::RefCell, env, path::Path};
+use std::{cell::RefCell, env, fmt::Display, path::Path};
 
 use anyhow::Context as _;
 
-use crate::{config::Config, entry::Entry};
+use crate::{config::Config, entry::Entry, key::Key};
 
 pub use local::Local;
 use s3::S3;
@@ -55,7 +55,7 @@ impl Store {
             Ok(None) => {}
             Err(error) => warn("ignoring local cache entry", &error),
         }
-        let bytes = self.with_remote("read from", |remote| remote.get(key))??;
+        let bytes = self.with_remote("read from", |remote| remote.get(&entry_name(key)))??;
         match Entry::decode(&bytes, key) {
             Ok(entry) => {
                 if let Err(error) = self.local.put(key, &bytes) {
@@ -79,7 +79,36 @@ impl Store {
         if let Err(error) = self.local.put(&entry.key, &bytes) {
             warn("could not write to the local cache", &error);
         }
-        self.with_remote("write to", |remote| remote.put(&entry.key, &bytes));
+        self.with_remote("write to", |remote| {
+            remote.put(&entry_name(&entry.key), &bytes)
+        });
+    }
+
+    /// Remembers what a success looked like for other checkouts of the project.
+    pub fn share_last(&self, project: &str, package: &str, task: &str, key: &Key) {
+        let name = shared_name(project, package, task);
+        let result = self
+            .local
+            .set_last(&name, key)
+            .and_then(|()| Ok(serde_json::to_vec(key)?));
+        match result {
+            Ok(bytes) => {
+                self.with_remote("write to", |remote| {
+                    remote.put(&format!("last/{name}"), &bytes)
+                });
+            }
+            Err(error) => warn("could not write to the local cache", &error),
+        }
+    }
+
+    /// The last success in any checkout of the project. The remote comes first, because CI often
+    /// restores an old local cache.
+    pub fn shared_last(&self, project: &str, package: &str, task: &str) -> Option<Key> {
+        let name = shared_name(project, package, task);
+        self.with_remote("read from", |remote| remote.get(&format!("last/{name}")))
+            .flatten()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .or_else(|| self.local.last(&name))
     }
 
     /// Uses the remote, and turns it off after the first problem so that being offline does not
@@ -98,6 +127,22 @@ impl Store {
             }
         }
     }
+}
+
+fn entry_name(key: &str) -> String {
+    format!("{key}.tar.zst")
+}
+
+/// The file with the last successful key of a task. `place` is a folder or a project.
+pub fn last_name(place: impl Display, package: &str, task: &str) -> String {
+    let slot = format!("{place}\0{package}\0{task}");
+    format!("{}.json", blake3::hash(slot.as_bytes()).to_hex())
+}
+
+/// Other platforms have other keys, which would only be confusing as an explanation.
+fn shared_name(project: &str, package: &str, task: &str) -> String {
+    let (os, arch) = (env::consts::OS, env::consts::ARCH);
+    last_name(format_args!("{project}\0{os}\0{arch}"), package, task)
 }
 
 fn warn(what: &str, error: &anyhow::Error) {

@@ -64,6 +64,15 @@ pub fn object_store() -> (String, Objects) {
     (url, objects)
 }
 
+/// How many task results are stored, without the records that explain misses.
+pub fn results(objects: &Objects) -> usize {
+    let objects = objects.lock().unwrap();
+    objects
+        .keys()
+        .filter(|name| name.ends_with(".tar.zst"))
+        .count()
+}
+
 #[test]
 fn s3_shares_results_between_checkouts() {
     let (url, objects) = object_store();
@@ -85,7 +94,7 @@ fn s3_shares_results_between_checkouts() {
     workspace()
         .cachew_env(&["run", "check"], &env)
         .assert_ok(&["3 ran"]);
-    assert_eq!(objects.lock().unwrap().len(), 3);
+    assert_eq!(results(&objects), 3);
 
     // Another path and an empty local cache.
     workspace()

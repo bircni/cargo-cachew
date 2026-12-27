@@ -98,6 +98,8 @@ impl Workspace {
             .args(args)
             .current_dir(self.path())
             .env_remove("CARGO_TARGET_DIR")
+            // In CI, these runs do not belong in the summary of the job.
+            .env_remove("GITHUB_STEP_SUMMARY")
             .env("CARGO_NET_OFFLINE", "true")
             // Many of these tests run at the same time, so keep each of them small.
             .env("CARGO_BUILD_JOBS", "2")

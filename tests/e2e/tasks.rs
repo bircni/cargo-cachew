@@ -3,7 +3,7 @@ use std::process::Command;
 
 use tempfile::TempDir;
 
-use crate::support::workspace;
+use crate::support::{Workspace, workspace};
 
 #[test]
 fn second_run_is_cached_and_replays_output() {
@@ -106,4 +106,54 @@ fn misses_go_through_the_rustc_wrapper() {
         "the wrapper must compile: {calls}"
     );
     workspace.cachew(&run).assert_ok(&["1 cached"]);
+}
+
+/// Sets `core` up to embed its own folder, which ends up in the binary of `app`.
+fn embed_folder(workspace: &Workspace) {
+    let core = "pub fn one() -> i32 { 1 }\npub const DIR: &str = env!(\"CARGO_MANIFEST_DIR\");\n";
+    workspace.write("core/src/lib.rs", core);
+    let app = "fn main() { println!(\"{}\", core_lib::DIR); }\n";
+    workspace.write("app/src/main.rs", app);
+}
+
+#[test]
+fn binaries_with_an_embedded_folder_stay_in_that_folder() {
+    let (first, second) = (workspace(), workspace());
+    let cache = [("CACHEW_CACHE_DIR", first.cache.path().to_str().unwrap())];
+    embed_folder(&first);
+    embed_folder(&second);
+    let run = ["run", "build"];
+    first
+        .cachew_env(&run, &cache)
+        .assert_ok(&["0 cached, 3 ran"]);
+    first
+        .cachew_env(&run, &cache)
+        .assert_ok(&["3 cached, 0 ran"]);
+    // The other packages have no such binary and are still shared.
+    let output = second.cachew_env(&run, &cache);
+    output.assert_ok(&["run build app", "2 cached, 1 ran"]);
+    let binary = format!("target/debug/app{}", std::env::consts::EXE_SUFFIX);
+    let output = Command::new(second.path().join(binary)).output().unwrap();
+    let printed = String::from_utf8(output.stdout).unwrap();
+    let folder = second.path().file_name().unwrap().to_str().unwrap();
+    assert!(printed.contains(folder), "{printed} must be in {folder}");
+    second
+        .cachew_env(&run, &cache)
+        .assert_ok(&["3 cached, 0 ran"]);
+}
+
+#[test]
+fn folders_embedded_only_in_tests_do_not_matter() {
+    let (first, second) = (workspace(), workspace());
+    let cache = [("CACHEW_CACHE_DIR", first.cache.path().to_str().unwrap())];
+    let app = "fn main() { println!(\"app {}\", core_lib::one()); }\n#[test]\nfn works() { assert!(!env!(\"CARGO_MANIFEST_DIR\").is_empty()); }\n";
+    first.write("app/src/main.rs", app);
+    second.write("app/src/main.rs", app);
+    let run = ["run", "test", "build"];
+    first
+        .cachew_env(&run, &cache)
+        .assert_ok(&["0 cached, 6 ran"]);
+    second
+        .cachew_env(&run, &cache)
+        .assert_ok(&["6 cached, 0 ran"]);
 }

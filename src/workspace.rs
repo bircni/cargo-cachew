@@ -82,6 +82,30 @@ impl Workspace {
             .filter(|_| package.source.is_none())
     }
 
+    /// A name for the project that is the same in all of its checkouts: the owner and repository
+    /// of the git remote, or else the name of the folder.
+    pub fn project(&self) -> String {
+        let remote = Command::new("git")
+            .args(["config", "--get", "remote.origin.url"])
+            .current_dir(self.root())
+            .output()
+            .ok()
+            .and_then(|output| String::from_utf8(output.stdout).ok())
+            .and_then(|url| repository(&url));
+        remote.unwrap_or_else(|| {
+            let folder = self.root().file_name().unwrap_or_default();
+            folder.to_string_lossy().into_owned()
+        })
+    }
+
+    /// Where Cargo keeps intermediate files, which is the target directory by default.
+    pub fn build_dir(&self) -> &Path {
+        self.metadata
+            .build_directory
+            .as_ref()
+            .map_or_else(|| self.target_dir(), |dir| dir.as_std_path())
+    }
+
     pub fn target_dir(&self) -> &Path {
         self.metadata.target_directory.as_std_path()
     }
@@ -189,6 +213,14 @@ pub fn cargo_config_files(root: &Path) -> Vec<(String, PathBuf)> {
                 .map(|name| (format!("cargo-config:{label}:{name}"), dir.join(name)))
         })
         .collect()
+}
+
+/// `owner/name` for the URL of a git remote, which may use HTTPS or SSH.
+pub fn repository(url: &str) -> Option<String> {
+    let url = url.trim().trim_end_matches('/').trim_end_matches(".git");
+    let mut parts = url.rsplit(['/', ':']);
+    let (name, owner) = (parts.next()?, parts.next()?);
+    (!name.is_empty() && !owner.is_empty()).then(|| format!("{owner}/{name}"))
 }
 
 /// The root of the workspace around the current directory, if there is one.

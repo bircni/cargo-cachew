@@ -68,28 +68,17 @@ impl Local {
         ignore_missing(fs::remove_file(self.entry_path(key)))
     }
 
-    fn last_path(&self, workspace: &Path, package: &str, task: &str) -> PathBuf {
-        let slot = format!("{}\0{package}\0{task}", workspace.display());
-        let name = blake3::hash(slot.as_bytes()).to_hex();
-        self.root.join(LAST).join(format!("{name}.json"))
+    fn last_path(&self, name: &str) -> PathBuf {
+        self.root.join(LAST).join(name)
     }
 
-    pub fn last(&self, workspace: &Path, package: &str, task: &str) -> Option<Key> {
-        let bytes = fs::read(self.last_path(workspace, package, task)).ok()?;
+    pub fn last(&self, name: &str) -> Option<Key> {
+        let bytes = fs::read(self.last_path(name)).ok()?;
         serde_json::from_slice(&bytes).ok()
     }
 
-    pub fn set_last(
-        &self,
-        workspace: &Path,
-        package: &str,
-        task: &str,
-        key: &Key,
-    ) -> anyhow::Result<()> {
-        write_atomic(
-            &self.last_path(workspace, package, task),
-            &serde_json::to_vec(key)?,
-        )
+    pub fn set_last(&self, name: &str, key: &Key) -> anyhow::Result<()> {
+        write_atomic(&self.last_path(name), &serde_json::to_vec(key)?)
     }
 
     /// Whether a single test has passed with this key.

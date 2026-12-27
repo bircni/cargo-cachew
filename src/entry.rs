@@ -2,6 +2,7 @@ use std::{
     fs,
     io::{Cursor, Read as _},
     path::{Component, Path},
+    time::Duration,
 };
 
 use anyhow::{Context as _, ensure};
@@ -36,6 +37,15 @@ struct Header {
 }
 
 impl Entry {
+    pub fn new(key: String, duration: Duration, log: Log, files: Vec<Artifact>) -> Self {
+        Self {
+            key,
+            duration_ms: u64::try_from(duration.as_millis()).unwrap_or(u64::MAX),
+            log,
+            files,
+        }
+    }
+
     /// The archive holds the header first, then the log, then the files in header order.
     pub fn encode(&self) -> anyhow::Result<Vec<u8>> {
         let header = Header {

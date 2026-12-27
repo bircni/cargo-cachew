@@ -1,7 +1,7 @@
 use std::fs;
 
 use crate::{
-    remote::object_store,
+    remote::{object_store, results},
     support::{Workspace, git, workspace},
 };
 
@@ -94,7 +94,7 @@ fn bucket(workspace: &Workspace, url: &str, more: &str) {
 fn s3_keys_come_from_the_environment_or_a_file() {
     let (url, objects) = object_store();
     let run = ["run", "check", "-p", "other"];
-    let stored = || objects.lock().unwrap().len();
+    let stored = || results(&objects);
 
     // Without keys, the shared bucket setting must not get in the way.
     let workspace = workspace();

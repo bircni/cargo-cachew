@@ -1,0 +1,77 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "*.*.*"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      ARCHIVE: cargo-cachew-${{ github.ref_name }}-${{ matrix.target }}
+      OUT: target/${{ matrix.target }}/release
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+
+      - name: Install the musl compiler
+        if: contains(matrix.target, 'musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - name: Build
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Package for Unix
+        if: runner.os != 'Windows'
+        run: |
+          strip "$OUT/cargo-cachew"
+          tar -czvf "$ARCHIVE.tar.gz" -C "$OUT" cargo-cachew
+
+      - name: Package for Windows
+        if: runner.os == 'Windows'
+        run: 7z a "$ARCHIVE.zip" "./$OUT/cargo-cachew.exe"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.ARCHIVE }}
+          path: ${{ env.ARCHIVE }}.*
+          if-no-files-found: error
+
+  release:
+    name: Release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: binaries
+
+      - uses: softprops/action-gh-release@v3
+        with:
+          name: v${{ github.ref_name }}
+          files: |
+            binaries/**/*.zip
+            binaries/**/*.tar.gz

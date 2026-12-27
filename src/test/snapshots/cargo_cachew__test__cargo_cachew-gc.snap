@@ -1,0 +1,17 @@
+---
+source: src/test/mod.rs
+expression: command.render_long_help().to_string()
+---
+Delete the least recently used local entries above a size limit
+
+Usage: gc [OPTIONS]
+
+Options:
+      --max-size-mb <MAX_SIZE_MB>
+          Overrides the configured limit
+
+  -h, --help
+          Print help
+
+  -V, --version
+          Print version

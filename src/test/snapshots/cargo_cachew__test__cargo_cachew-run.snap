@@ -1,0 +1,42 @@
+---
+source: src/test/mod.rs
+expression: command.render_long_help().to_string()
+---
+Run tasks for workspace packages, reusing cached successes
+
+Usage: run [OPTIONS] <TASKS>... [-- <ARGS>...]
+
+Arguments:
+  <TASKS>...
+          Tasks to run: test, nextest, clippy, check, build, or one defined in `.cachew.toml`
+
+  [ARGS]...
+          Extra arguments for the task's command (requires a single task)
+
+Options:
+  -p, --package <PACKAGE>
+          Only run for these packages (default: all workspace members)
+
+      --exclude <EXCLUDE>
+          Skip these packages
+
+      --force
+          Run everything, and refresh the cache with the results
+
+      --verify
+          Re-run cached tasks and fail if a cached success no longer succeeds
+
+      --dry-run
+          Show what would run, and why, without running it
+
+      --isolated
+          Test packages one by one, like `cargo test -p` for each. Builds less if few changed, but packages can miss dependency features that only others enable
+
+      --no-replay
+          Do not print the saved output of cached tasks
+
+  -h, --help
+          Print help
+
+  -V, --version
+          Print version

@@ -1,0 +1,14 @@
+---
+source: src/test/mod.rs
+expression: command.render_long_help().to_string()
+---
+Delete all local entries
+
+Usage: clean
+
+Options:
+  -h, --help
+          Print help
+
+  -V, --version
+          Print version

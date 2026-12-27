@@ -1,0 +1,21 @@
+---
+source: src/test/mod.rs
+expression: command.render_long_help().to_string()
+---
+Skip Cargo tasks whose inputs did not change
+
+Usage: cargo cachew <COMMAND>
+
+Commands:
+  run    Run tasks for workspace packages, reusing cached successes
+  gc     Delete the least recently used local entries above a size limit
+  clean  Delete all local entries
+  dir    Print the local cache directory
+  help   Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help
+
+  -V, --version
+          Print version

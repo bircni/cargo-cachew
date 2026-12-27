@@ -1,0 +1,31 @@
+name: cargo-cachew
+description: Install cargo-cachew and keep its cache in the GitHub Actions cache
+inputs:
+  max-size-mb:
+    description: Size limit of the cache
+    default: "1000"
+runs:
+  using: composite
+  steps:
+    - name: Configure
+      shell: bash
+      env:
+        MAX_SIZE_MB: ${{ inputs.max-size-mb }}
+      run: |
+        echo "CACHEW_CACHE_DIR=${RUNNER_TEMP}/cachew" >> "$GITHUB_ENV"
+        echo "CACHEW_MAX_SIZE_MB=${MAX_SIZE_MB}" >> "$GITHUB_ENV"
+    # Caches are immutable, so save a new one per run and restore the latest. GitHub scopes them
+    # by branch: a pull request cannot write to the cache of the default branch.
+    - uses: actions/cache@v4
+      with:
+        path: ${{ runner.temp }}/cachew
+        key: cachew-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: |
+          cachew-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
+          cachew-${{ runner.os }}-${{ runner.arch }}-
+    - name: Install
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+      # An own target directory keeps this build out of the caller's workspace.
+      run: cargo install --locked --path "$ACTION_PATH" --target-dir "${RUNNER_TEMP}/cachew-build"

@@ -101,6 +101,8 @@ impl Workspace {
             .args(args)
             .current_dir(self.path())
             .env_remove("CARGO_TARGET_DIR")
+            // CI often turns it off, but on Linux single tests need it.
+            .env_remove("CARGO_INCREMENTAL")
             // In CI, these runs do not belong in the summary of the job.
             .env_remove("GITHUB_STEP_SUMMARY")
             .env("CARGO_NET_OFFLINE", "true")

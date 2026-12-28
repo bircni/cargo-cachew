@@ -19,6 +19,7 @@ mod hook;
 mod included;
 mod junit;
 mod key;
+mod objects;
 mod reach;
 mod run;
 mod sandbox;

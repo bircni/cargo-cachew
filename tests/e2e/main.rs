@@ -10,5 +10,4 @@ mod sandbox;
 mod shared_runs;
 mod support;
 mod tasks;
-#[cfg(target_os = "macos")]
 mod test_cases;

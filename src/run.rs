@@ -130,7 +130,7 @@ impl Runner<'_> {
         for &package in packages {
             let label = format!("{} {}", task.name, package.name);
             let (key, hit) = self.look_up(task, package, &label, || {
-                keys.group_key(package, &key_command, packages)
+                keys.group_key(package, &task.name, &key_command, packages)
             });
             if self.use_hit(task, package, &label, key.as_ref(), hit.as_ref(), summary)? {
                 skip.insert(package.name.to_string());
@@ -159,7 +159,7 @@ impl Runner<'_> {
         let mut records = session.records()?;
         if group == Group::Nextest {
             self.save_cases(
-                &unchanged_packages(self.workspace, group, &pending, packages, &task.extra)?,
+                &unchanged_packages(self.workspace, task, &pending, packages, &key_command)?,
                 &records,
             );
             for (note, count) in session.case_notes()? {
@@ -208,7 +208,7 @@ impl Runner<'_> {
                 continue;
             }
             let Some(key) = key else { continue };
-            let now = keys.group_key(package, &key_command, packages);
+            let now = keys.group_key(package, &task.name, &key_command, packages);
             let Some(key) = self.key_after_run(package, &key, now, &included, start) else {
                 summary.not_cached(&label, "its inputs changed while it ran");
                 continue;
@@ -300,8 +300,9 @@ impl Runner<'_> {
         let command = task.command_for(package);
         let key_command = task.key_command_for(package);
         // Earlier tasks can change files, so hash everything again for each task.
-        let (key, mut hit) =
-            self.look_up(task, package, &label, || self.key(package, &key_command));
+        let (key, mut hit) = self.look_up(task, package, &label, || {
+            self.key(task, package, &key_command)
+        });
         if let (None, Some(key), true) = (&hit, &key, task.collect_artifacts && !self.args.force) {
             hit = self.store.get(&key.in_folder(self.workspace.root()));
         }
@@ -323,7 +324,7 @@ impl Runner<'_> {
         summary.finish(&label, State::Passed, duration);
         let Some(key) = key else { return Ok(()) };
         // A result only belongs to the key if the inputs stayed the same during the run.
-        let now = self.key(package, &key_command);
+        let now = self.key(task, package, &key_command);
         let included = Included::scan(self.workspace);
         let Some(key) = self.key_after_run(package, &key, now, &included, start_time) else {
             summary.not_cached(&label, "its inputs changed while it ran");
@@ -473,8 +474,8 @@ impl Runner<'_> {
             .share_last(&project, &package.name, &task.name, key);
     }
 
-    fn key(&self, package: &Package, command: &[String]) -> anyhow::Result<Key> {
-        KeyBuilder::new(self.workspace)?.key(package, command)
+    fn key(&self, task: &Task, package: &Package, command: &[String]) -> anyhow::Result<Key> {
+        KeyBuilder::new(self.workspace)?.key(package, &task.name, command)
     }
 
     fn reuse(
@@ -526,17 +527,18 @@ impl Runner<'_> {
 /// The packages whose keys are the same as before the run.
 fn unchanged_packages(
     workspace: &Workspace,
-    group: Group,
+    task: &Task,
     pending: &[Pending<'_>],
     packages: &[&Package],
-    extra: &[String],
+    command: &[String],
 ) -> anyhow::Result<BTreeSet<String>> {
     let keys = KeyBuilder::new(workspace)?;
-    let command = group.key_command(extra);
     Ok(pending
         .iter()
         .filter(|pending| {
-            let now = keys.group_key(pending.package, &command, packages).ok();
+            let now = keys
+                .group_key(pending.package, &task.name, command, packages)
+                .ok();
             pending
                 .key
                 .as_ref()

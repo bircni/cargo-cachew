@@ -27,6 +27,12 @@ env = ["DATABASE_URL"]
 # Tasks that always run, for example because they use the network. `true` means all tasks.
 no-cache = ["test"]
 
+# Inputs that only count for one task of `core`, and not for the packages that depend on it. This is
+# meant for files that only its tests read.
+[packages.core.tasks.test]
+inputs = ["../*/src/**/*.rs"]
+env = ["TEST_LOG"]
+
 [packages.app]
 # Also remember single tests. Only for `nextest`, and only on macOS. See the README first.
 test-cases = true

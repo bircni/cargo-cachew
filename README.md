@@ -79,6 +79,9 @@ env = ["TZ"]
 inputs = ["../proto/**/*.proto"]  # relative to the package; dependents inherit these
 env = ["DATABASE_URL", "MY_APP_*"]
 no-cache = ["test"]               # or true; for tests that use the network or a database
+
+[packages.core.tasks.test]        # only for this task, and not for dependents
+inputs = ["../*/src/**/*.rs"]     # for files that only the tests of this package read
 ```
 
 If a build script embeds the git commit (as in `myapp --version`), declare it too. Otherwise a

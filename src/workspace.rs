@@ -10,7 +10,7 @@ use cargo_metadata::{DependencyKind, Metadata, MetadataCommand, Node, Package, P
 
 use crate::{
     config::{Config, FILE, PackageConfig},
-    task::flag_value,
+    task::{self, flag_value},
 };
 
 pub struct Workspace {
@@ -31,7 +31,7 @@ impl Workspace {
             .exec()?;
         let root = metadata.workspace_root.as_std_path();
         let config = Config::load(root)?;
-        for name in config.packages.keys() {
+        for (name, settings) in &config.packages {
             let mut local = metadata
                 .packages
                 .iter()
@@ -40,6 +40,12 @@ impl Workspace {
                 local.any(|package| package.name.as_str() == name),
                 "{FILE} has settings for `{name}`, which is not a local package"
             );
+            for task in settings.tasks.keys() {
+                ensure!(
+                    task::exists(task, &config),
+                    "{FILE} has inputs for the unknown task `{task}` of `{name}`"
+                );
+            }
         }
         let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
         let mut toolchain = BTreeMap::from([

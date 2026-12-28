@@ -109,3 +109,23 @@ fn nextest_does_not_cache_flaky_or_unfinished_tests() {
         output.assert_has(&["0 cached, 3 ran, 1 failed"]);
     }
 }
+
+#[test]
+fn an_incomplete_junit_report_is_pointed_out() {
+    if !has_nextest() {
+        return;
+    }
+    let workspace = workspace();
+    let config = "[profile.ci.junit]\npath = \"junit.xml\"\n[profile.nightly]\ninherits = \"ci\"\n";
+    workspace.write(".config/nextest.toml", config);
+    let warning = "the JUnit report of nextest does not have the tests of cached packages";
+    for (profile, expected) in [("default", false), ("ci", true), ("nightly", true)] {
+        let run = ["run", "nextest", "--", "--profile", profile];
+        let first = workspace.cachew(&run);
+        first.assert_ok(&["3 ran"]);
+        assert!(!first.stderr.contains(warning), "{}", first.stderr);
+        let second = workspace.cachew(&run);
+        second.assert_ok(&["3 cached"]);
+        assert_eq!(second.stderr.contains(warning), expected, "{profile}");
+    }
+}

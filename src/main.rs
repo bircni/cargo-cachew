@@ -16,6 +16,7 @@ mod embedded;
 mod entry;
 mod exec;
 mod hook;
+mod included;
 mod key;
 mod reach;
 mod run;

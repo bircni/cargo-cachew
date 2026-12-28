@@ -43,6 +43,8 @@ cached, neither starts a build. The other tasks run once per package, like
 
 With nextest, a package is not cached if one of its tests only passed on a retry.
 
+`test` and `nextest` with `--no-run` always run, because cachew does not store test binaries.
+
 If something has to run, cachew says which inputs changed since the last success, also if that was
 in another checkout of the same repository:
 
@@ -60,10 +62,13 @@ hit unless you pass `--no-replay`.
 - the workspace `Cargo.toml`, `.cargo/config.toml` files, and toolchain, clippy, rustfmt and
   nextest settings
 - versions of rustc, Cargo and nextest
+- files outside the package, or ignored by git, that `include_str!`, `include_bytes!` or `include!`
+  compile into it or its local dependencies; cachew learns about them from the first build
 - the command, and variables such as `RUSTFLAGS`, `CARGO_PROFILE_*` and `CC`
 
 **Anything else has to be declared**, or a cached success can be wrong. Typical cases are files
-outside the package, files ignored by git, and variables read by tests, build scripts or `env!`:
+outside the package or ignored by git that tests or build scripts read while they run, and
+variables read by tests, build scripts or `env!`:
 
 ```toml
 # .cachew.toml
@@ -86,6 +91,9 @@ inputs = [".git/HEAD", ".git/packed-refs", ".git/refs/heads/**/*"]
 
 The build script needs matching `cargo:rerun-if-changed` lines, because Cargo decides whether to
 run it again. Paths are relative to the package.
+
+`--dry-run` warns about patterns in `inputs` that match no file. Other runs do not, because a file
+may exist only on some machines.
 
 The versions of other programs used by custom tasks are not tracked. Run `--verify` regularly,
 for example in a nightly CI job, to find inputs that were not declared.
@@ -179,6 +187,9 @@ If the bucket is unreachable, the run continues with the local cache.
 - `--isolated` tests packages one by one and builds only what changed. A package can then
   fail although `cargo test --workspace` passes, if it relies on a dependency feature that only
   another member enables. The same goes for the other tasks.
+- A JUnit report of nextest only has the tests that ran, not those of cached packages. If all
+  packages are cached, a report from an earlier run stays as it is. Use `--force` in jobs that need
+  the whole report.
 - If you configure a target `runner` or `build.rustdoc`, tests always run like with `--isolated`.
 - Any change in a package re-runs it and everything that depends on it, even for a comment, unless
   you cache single tests.

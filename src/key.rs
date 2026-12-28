@@ -2,7 +2,7 @@ use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashMap},
     env, fs, io,
-    path::{Component, Path},
+    path::{Component, Path, PathBuf},
 };
 
 use anyhow::Context as _;
@@ -18,7 +18,10 @@ use crate::{
 };
 
 /// Bump when the meaning of a key or the entry format changes.
-const SCHEMA: &str = "1";
+const SCHEMA: &str = "2";
+
+/// Starts the labels of files that only the compiler knew about. Package names have no spaces.
+const INCLUDED: &str = "included file:";
 
 /// Files outside a package that change how it is built, linted or tested.
 const ROOT_FILES: &[&str] = &[
@@ -122,6 +125,44 @@ impl Key {
         Self::new(inputs).hash
     }
 
+    pub fn has(&self, label: &str) -> bool {
+        self.inputs.contains_key(label)
+    }
+
+    /// The key as it is known before a build, without included files.
+    pub fn base(&self) -> Self {
+        let mut inputs = self.inputs.clone();
+        inputs.retain(|label, _| !label.starts_with(INCLUDED));
+        Self::new(inputs)
+    }
+
+    pub fn included(&self) -> BTreeSet<String> {
+        self.inputs
+            .keys()
+            .filter_map(|label| label.strip_prefix(INCLUDED))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Adds the current content of included files, relative to the workspace root.
+    pub fn with_included(&self, root: &Path, files: &BTreeSet<String>) -> anyhow::Result<Self> {
+        let mut inputs = self.inputs.clone();
+        for file in files {
+            let label = format!("{INCLUDED}{file}");
+            add_file(&mut inputs, label.clone(), &root.join(file))?;
+            inputs.entry(label).or_insert_with(|| "missing".to_owned());
+        }
+        Ok(Self::new(inputs))
+    }
+
+    /// Whether this has all inputs of another key, with the same content.
+    pub fn extends(&self, other: &Self) -> bool {
+        other
+            .inputs
+            .iter()
+            .all(|(label, hash)| self.inputs.get(label) == Some(hash))
+    }
+
     /// The hash for results that are only valid in one folder.
     pub fn in_folder(&self, folder: &Path) -> String {
         let mut inputs = self.inputs.clone();
@@ -140,6 +181,8 @@ impl Key {
             .filter_map(
                 |label| match (previous.inputs.get(label), self.inputs.get(label)) {
                     (None, _) => Some(format!("{label} (new)")),
+                    // Which files are included is only known after a build.
+                    (_, None) if label.starts_with(INCLUDED) => None,
                     (_, None) => Some(format!("{label} (removed)")),
                     (old, new) => (old != new).then(|| label.clone()),
                 },
@@ -380,25 +423,60 @@ fn add_globs(
     patterns: &[String],
 ) -> anyhow::Result<()> {
     for pattern in patterns {
-        let escaped = glob::Pattern::escape(&base.to_string_lossy());
-        let paths = glob::glob(&format!("{escaped}/{pattern}"))
-            .with_context(|| format!("invalid input pattern `{pattern}` of {owner}"))?;
-        for path in paths {
-            let path = path?;
-            if path.is_file() {
-                add_file(
-                    inputs,
-                    format!("{owner}:input:{}", relative(&path, base)),
-                    &path,
-                )?;
-            }
+        for path in input_files(base, owner, pattern)? {
+            add_file(
+                inputs,
+                format!("{owner}:input:{}", relative(&path, base)),
+                &path,
+            )?;
         }
     }
     Ok(())
 }
 
+fn input_files(base: &Path, owner: &str, pattern: &str) -> anyhow::Result<Vec<PathBuf>> {
+    let escaped = glob::Pattern::escape(&base.to_string_lossy());
+    let mut files = Vec::new();
+    for path in glob::glob(&format!("{escaped}/{pattern}"))
+        .with_context(|| format!("invalid input pattern `{pattern}` of {owner}"))?
+    {
+        let path = path?;
+        if path.is_file() {
+            files.push(path);
+        }
+    }
+    Ok(files)
+}
+
+/// The `inputs` patterns that match no file, with the place where they are configured. That can
+/// be a typo, or a file that only exists on some machines.
+pub fn unmatched_inputs(workspace: &Workspace) -> anyhow::Result<Vec<(String, String)>> {
+    let mut places = vec![(
+        "inputs".to_owned(),
+        workspace.root(),
+        &workspace.config.inputs,
+    )];
+    for package in &workspace.metadata.packages {
+        if let Some(config) = workspace.package_config(package) {
+            let dir = package.manifest_path.as_std_path().parent();
+            let dir = dir.context("manifest has no parent directory")?;
+            let place = format!("packages.{}.inputs", package.name);
+            places.push((place, dir, &config.inputs));
+        }
+    }
+    let mut unmatched = Vec::new();
+    for (place, dir, patterns) in places {
+        for pattern in patterns {
+            if input_files(dir, &place, pattern)?.is_empty() {
+                unmatched.push((place.clone(), pattern.clone()));
+            }
+        }
+    }
+    Ok(unmatched)
+}
+
 /// A path relative to `base` with `/` separators, so that keys match across machines.
-fn relative(path: &Path, base: &Path) -> String {
+pub fn relative(path: &Path, base: &Path) -> String {
     let path = path.strip_prefix(base).unwrap_or(path);
     let parts: Vec<_> = path
         .components()

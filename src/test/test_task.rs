@@ -1,6 +1,6 @@
 use crate::{
     config::Config,
-    task::{Task, combine, split_filters, words},
+    task::{Task, combine, flag_value, split_filters, words},
 };
 
 fn resolve(name: &str, extra: &[&str]) -> anyhow::Result<Task> {
@@ -47,4 +47,20 @@ fn combines_arguments_for_cargo_and_for_tests() {
     assert_eq!(combined(&["-a"], &["--", "y"]), ["-a", "--", "y"]);
     assert_eq!(combined(&["--", "x"], &["-b"]), ["-b", "--", "x"]);
     assert!(combined(&[], &[]).is_empty(), "nothing to combine");
+}
+
+#[test]
+fn finds_the_value_of_a_flag() {
+    let value =
+        |args: &[&str]| flag_value(&words(args), "--profile", Some("-P")).map(str::to_owned);
+    for args in [
+        &["--profile", "ci"][..],
+        &["--profile=ci"],
+        &["-P", "ci"],
+        &["-Pci"],
+        &["--release", "-P=ci", "x"],
+    ] {
+        assert_eq!(value(args).as_deref(), Some("ci"), "{args:?}");
+    }
+    assert_eq!(value(&["--profiles=ci", "--", "-Pci"]), None);
 }

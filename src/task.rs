@@ -20,6 +20,8 @@ pub struct Task {
     /// Whether the command reports Cargo artifacts as JSON, which are then cached.
     pub collect_artifacts: bool,
     pub group: Option<Group>,
+    /// Whether test binaries are only built. A cached result would be of no use without them.
+    pub no_run: bool,
 }
 
 /// Flags that would change what is run in ways the cache key does not see.
@@ -71,16 +73,18 @@ impl Task {
         command
             .first()
             .with_context(|| format!("task `{name}` has an empty command"))?;
+        let group = match (custom, name) {
+            (None, "test") => Some(Group::CargoTest),
+            (None, "nextest") => Some(Group::Nextest),
+            _ => None,
+        };
         Ok(Self {
             name: name.to_owned(),
+            no_run: group.is_some() && flags_contain(&extra, "--no-run"),
             extra,
             command,
             collect_artifacts: custom.is_none() && name == "build",
-            group: match (custom, name) {
-                (None, "test") => Some(Group::CargoTest),
-                (None, "nextest") => Some(Group::Nextest),
-                _ => None,
-            },
+            group,
         })
     }
 
@@ -159,8 +163,9 @@ impl Group {
             command.push("-p".to_owned());
             command.push(package.id.repr.clone());
         }
-        // A failure must not keep the tests of other packages from running.
-        if !flags_contain(extra, "--no-fail-fast") {
+        // A failure must not keep the tests of other packages from running. nextest rejects this
+        // together with --no-run.
+        if !flags_contain(extra, "--no-fail-fast") && !flags_contain(extra, "--no-run") {
             command.push("--no-fail-fast".to_owned());
         }
         command.extend_from_slice(test_args);
@@ -196,6 +201,25 @@ pub fn combine(first: &[String], second: &[String]) -> Vec<String> {
         flags.extend(test_args);
     }
     flags
+}
+
+/// The last value of a flag, given as `--flag value`, `--flag=value`, `-f value` or `-fvalue`.
+pub fn flag_value<'a>(args: &'a [String], long: &str, short: Option<&str>) -> Option<&'a str> {
+    let mut args = args.iter().take_while(|arg| *arg != "--");
+    let mut value = None;
+    while let Some(arg) = args.next() {
+        if arg == long || Some(arg.as_str()) == short {
+            value = args.next().map(String::as_str);
+        } else if let Some(rest) = arg
+            .strip_prefix(long)
+            .and_then(|rest| rest.strip_prefix('='))
+        {
+            value = Some(rest);
+        } else if let Some(rest) = short.and_then(|short| arg.strip_prefix(short)) {
+            value = Some(rest.strip_prefix('=').unwrap_or(rest));
+        }
+    }
+    value
 }
 
 fn flags_contain(args: &[String], flag: &str) -> bool {

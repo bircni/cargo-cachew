@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeSet,
     fs,
     io::{Cursor, Read as _},
     path::{Component, Path},
@@ -18,6 +19,9 @@ pub struct Entry {
     pub duration_ms: u64,
     pub log: Log,
     pub files: Vec<Artifact>,
+    /// If there are any, this is not a result. It only says that these files, which are not known
+    /// before a build, belong to the key of the result as well.
+    pub included: BTreeSet<String>,
 }
 
 /// A build output, relative to the target directory.
@@ -34,6 +38,7 @@ struct Header {
     duration_ms: u64,
     log: Vec<(Stream, usize)>,
     files: Vec<(String, bool)>,
+    included: BTreeSet<String>,
 }
 
 impl Entry {
@@ -43,6 +48,15 @@ impl Entry {
             duration_ms: u64::try_from(duration.as_millis()).unwrap_or(u64::MAX),
             log,
             files,
+            included: BTreeSet::new(),
+        }
+    }
+
+    /// Leads from the key without included files to the one with them.
+    pub fn pointer(key: String, included: BTreeSet<String>) -> Self {
+        Self {
+            included,
+            ..Self::new(key, Duration::ZERO, Log::default(), Vec::new())
         }
     }
 
@@ -62,6 +76,7 @@ impl Entry {
                 .iter()
                 .map(|file| (file.path.clone(), file.executable))
                 .collect(),
+            included: self.included.clone(),
         };
         let log: Vec<u8> = self
             .log
@@ -118,6 +133,7 @@ impl Entry {
             duration_ms: header.duration_ms,
             log: Log(log),
             files,
+            included: header.included,
         })
     }
 

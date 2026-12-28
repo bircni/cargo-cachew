@@ -17,6 +17,7 @@ mod entry;
 mod exec;
 mod hook;
 mod included;
+mod junit;
 mod key;
 mod reach;
 mod run;

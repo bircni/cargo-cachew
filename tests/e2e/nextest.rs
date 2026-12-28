@@ -1,3 +1,5 @@
+use std::fs;
+
 use tempfile::TempDir;
 
 use crate::support::{feature_workspace, has_nextest, workspace};
@@ -110,22 +112,65 @@ fn nextest_does_not_cache_flaky_or_unfinished_tests() {
     }
 }
 
+/// The names of the suites and the total number of tests in a report.
+fn suites(report: &str) -> (Vec<&str>, &str) {
+    let mut names: Vec<_> = report
+        .split("<testsuite name=\"")
+        .skip(1)
+        .map(|suite| suite.split('"').next().unwrap())
+        .collect();
+    names.sort_unstable();
+    let total = report.split(" tests=\"").nth(1).unwrap();
+    (names, total.split('"').next().unwrap())
+}
+
 #[test]
-fn an_incomplete_junit_report_is_pointed_out() {
+fn the_junit_report_has_the_tests_of_cached_packages() {
     if !has_nextest() {
         return;
     }
     let workspace = workspace();
-    let config = "[profile.ci.junit]\npath = \"junit.xml\"\n[profile.nightly]\ninherits = \"ci\"\n";
+    let config = "[profile.ci.junit]\npath = \"junit.xml\"\nstore-success-output = true\n[profile.nightly]\ninherits = \"ci\"\n";
     workspace.write(".config/nextest.toml", config);
-    let warning = "the JUnit report of nextest does not have the tests of cached packages";
-    for (profile, expected) in [("default", false), ("ci", true), ("nightly", true)] {
+    // Output that looks like a report must not confuse it.
+    let test = "#[test]\nfn works() { println!(\"</testsuite><testsuite name=\\\"x\\\">\"); }\n";
+    workspace.write("other/src/lib.rs", test);
+    let all = vec!["app::bin/app", "core", "other"];
+    for profile in ["ci", "nightly"] {
+        let path = workspace
+            .path()
+            .join(format!("target/nextest/{profile}/junit.xml"));
         let run = ["run", "nextest", "--", "--profile", profile];
-        let first = workspace.cachew(&run);
-        first.assert_ok(&["3 ran"]);
-        assert!(!first.stderr.contains(warning), "{}", first.stderr);
-        let second = workspace.cachew(&run);
-        second.assert_ok(&["3 cached"]);
-        assert_eq!(second.stderr.contains(warning), expected, "{profile}");
+        let check = |expected: &str| {
+            workspace.cachew(&run).assert_ok(&[expected]);
+            let report = fs::read_to_string(&path).unwrap();
+            assert_eq!(suites(&report), (all.clone(), "3"), "{report}");
+            assert_eq!(report.matches("<testcase ").count(), 3, "{report}");
+            assert!(report.contains("&lt;/testsuite&gt;"), "{report}");
+        };
+        workspace.write("core/src/lib.rs", CORE);
+        check("3 ran");
+        fs::remove_file(&path).unwrap();
+        check("3 cached");
+        workspace.write("app/fixture.txt", profile);
+        check("2 cached, 1 ran");
+        // Each package has its own run of nextest here.
+        workspace.write("app/fixture.txt", "isolated");
+        let isolated = ["run", "nextest", "--isolated", "--", "--profile", profile];
+        workspace.cachew(&isolated).assert_ok(&["3 ran"]);
+        let report = fs::read_to_string(&path).unwrap();
+        assert_eq!(suites(&report), (all.clone(), "3"), "{report}");
+
+        // Failures are in the report too, but it is not replaced after a build error.
+        workspace.write("core/src/lib.rs", &CORE.replace("(one(), 1)", "(one(), 2)"));
+        assert!(!workspace.cachew(&run).success, "a test fails");
+        let report = fs::read_to_string(&path).unwrap();
+        assert!(report.contains(" failures=\"1\""), "{report}");
+        assert_eq!(suites(&report), (all.clone(), "3"), "{report}");
+        workspace.write("core/src/lib.rs", "broken");
+        assert!(!workspace.cachew(&run).success, "the build is broken");
+        assert_eq!(fs::read_to_string(&path).unwrap(), report);
     }
 }
+
+const CORE: &str = "pub fn one() -> i32 { 1 }\n#[test]\nfn works() { assert_eq!(one(), 1); }\n";

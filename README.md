@@ -41,7 +41,8 @@ that run. `nextest` works the same way, like `cargo nextest run --workspace`. If
 cached, neither starts a build. The other tasks run once per package, like
 `cargo clippy -p <package>`.
 
-With nextest, a package is not cached if one of its tests only passed on a retry.
+With nextest, a package is not cached if one of its tests only passed on a retry. If you configure a
+JUnit report, it also has the tests of cached packages, with the times of the run that they are from.
 
 `test` and `nextest` with `--no-run` always run, because cachew does not store test binaries.
 
@@ -195,9 +196,6 @@ If the bucket is unreachable, the run continues with the local cache.
 - `--isolated` tests packages one by one and builds only what changed. A package can then
   fail although `cargo test --workspace` passes, if it relies on a dependency feature that only
   another member enables. The same goes for the other tasks.
-- A JUnit report of nextest only has the tests that ran, not those of cached packages. If all
-  packages are cached, a report from an earlier run stays as it is. Use `--force` in jobs that need
-  the whole report.
 - If you configure a target `runner` or `build.rustdoc`, tests always run like with `--isolated`.
 - Any change in a package re-runs it and everything that depends on it, even for a comment, unless
   you cache single tests.

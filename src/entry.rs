@@ -27,6 +27,8 @@ pub struct Entry {
     /// If there are any, this is not a result. It only says that these files, which are not known
     /// before a build, belong to the key of the result as well.
     pub included: BTreeSet<String>,
+    /// The test suites for the `JUnit` report of nextest, if it writes one.
+    pub junit: Option<String>,
 }
 
 /// A build output, relative to the target directory.
@@ -45,6 +47,7 @@ struct Header {
     log: Vec<(Stream, usize)>,
     files: Vec<(String, bool)>,
     included: BTreeSet<String>,
+    junit: Option<String>,
 }
 
 impl Entry {
@@ -56,6 +59,7 @@ impl Entry {
             log,
             files,
             included: BTreeSet::new(),
+            junit: None,
         }
     }
 
@@ -85,6 +89,7 @@ impl Entry {
                 .map(|file| (file.path.clone(), file.executable))
                 .collect(),
             included: self.included.clone(),
+            junit: self.junit.clone(),
         };
         let log: Vec<u8> = self
             .log
@@ -143,6 +148,7 @@ impl Entry {
             log: Log(log),
             files,
             included: header.included,
+            junit: header.junit,
         })
     }
 

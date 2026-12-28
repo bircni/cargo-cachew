@@ -1,4 +1,6 @@
-use crate::support::{Output, Workspace, has_nextest, manifest, workspace};
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use crate::support::Output;
+use crate::support::{Workspace, has_nextest, manifest, workspace};
 
 /// A workspace with many tests in `app`, which caches them on their own.
 fn case_workspace() -> Workspace {
@@ -42,6 +44,7 @@ mod tests {
 ";
 
 /// The names of the tests that failed.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn failed_tests(output: &Output) -> Vec<&str> {
     let mut names: Vec<_> = output
         .stderr
@@ -54,6 +57,7 @@ fn failed_tests(output: &Output) -> Vec<&str> {
     names
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn single_tests_are_only_skipped_if_their_code_is_the_same() {
     if !has_nextest() {
@@ -94,6 +98,7 @@ fn single_tests_are_only_skipped_if_their_code_is_the_same() {
     assert_eq!(failed_tests(&output), ["panics"], "{}", output.stderr);
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn other_inputs_and_flags_run_all_tests_again() {
     if !has_nextest() {

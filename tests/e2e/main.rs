@@ -6,6 +6,7 @@ mod nextest;
 mod own_repository;
 mod remote;
 mod reports;
+mod sandbox;
 mod shared_runs;
 mod support;
 mod tasks;

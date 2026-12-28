@@ -46,10 +46,14 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@nextest
+      - name: Install strace
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y strace
       - name: cargo test
         run: cargo test
         env:
           REQUIRE_NEXTEST: "1"
+          REQUIRE_STRACE: "1"
 
   s3:
     name: S3

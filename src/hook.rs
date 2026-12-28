@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     exec::{self, Log},
     reach::{Binary, Reach},
+    sandbox::{Access, Sandbox},
     store::{Local, MaxAge},
     task::Group,
 };
@@ -36,6 +37,7 @@ struct Settings {
     /// The user's `RUSTDOC`, if set.
     rustdoc: Option<String>,
     cases: Option<CaseSettings>,
+    sandbox: Option<Sandbox>,
 }
 
 /// How to cache single tests.
@@ -71,6 +73,8 @@ pub struct Record {
     pub case: Option<String>,
     /// If the test was skipped because it passed before, when that was, in seconds since 1970.
     pub cached: Option<u64>,
+    /// What it used, if that was watched.
+    pub access: Access,
 }
 
 pub struct Session {
@@ -82,6 +86,7 @@ impl Session {
         group: Group,
         skip: BTreeSet<String>,
         cases: Option<CaseSettings>,
+        sandbox: Option<Sandbox>,
     ) -> anyhow::Result<Self> {
         let session = Self {
             dir: tempfile::tempdir()?,
@@ -101,6 +106,7 @@ impl Session {
             group,
             rustdoc,
             cases,
+            sandbox,
         })?;
         fs::write(settings_path(session.dir.path()), settings)?;
         fs::create_dir_all(records_path(session.dir.path()))?;
@@ -196,7 +202,7 @@ fn run_tests(session: &Path, args: &[OsString]) -> anyhow::Result<ExitCode> {
     command.args(args);
     let settings = load(session)?;
     match settings.group {
-        Group::CargoTest => record(session, &settings, command),
+        Group::CargoTest => record(session, &settings, command, false),
         Group::Nextest if args.iter().any(|arg| arg == "--list") => {
             list_nextest(session, &settings, Path::new(binary), args, command)
         }
@@ -273,7 +279,7 @@ fn run_rustdoc(session: &Path, args: Vec<OsString>) -> anyhow::Result<ExitCode> 
     let mut command = Command::new(settings.rustdoc.as_deref().unwrap_or("rustdoc"));
     if args.iter().any(|arg| arg == "--test") {
         command.args(without_runtool(args));
-        return record(session, &settings, command);
+        return record(session, &settings, command, true);
     }
     // Cargo also asks for the version, and build scripts may use $RUSTDOC.
     restore_env(&mut command, &settings);
@@ -306,7 +312,12 @@ fn restore_env(command: &mut Command, settings: &Settings) {
     };
 }
 
-fn record(session: &Path, settings: &Settings, mut command: Command) -> anyhow::Result<ExitCode> {
+fn record(
+    session: &Path,
+    settings: &Settings,
+    mut command: Command,
+    is_doctest: bool,
+) -> anyhow::Result<ExitCode> {
     let package = env::var("CARGO_PKG_NAME").context("Cargo did not name the package")?;
     if settings.skip.contains(&package) {
         eprintln!("     Skipped (cached)");
@@ -315,7 +326,11 @@ fn record(session: &Path, settings: &Settings, mut command: Command) -> anyhow::
     restore_env(&mut command, settings);
     let command_line = command.get_program().to_owned();
     let start = Instant::now();
-    let outcome = exec::run(command, false)?;
+    let (outcome, mut access) = watch(settings, command, |command| exec::run(command, false))?;
+    if is_doctest {
+        // The compiler and the linker look for libraries in many places.
+        access.missing.clear();
+    }
     if outcome.status.code().is_none() {
         eprintln!("test process ended abnormally: {}", outcome.status);
     }
@@ -327,9 +342,22 @@ fn record(session: &Path, settings: &Settings, mut command: Command) -> anyhow::
         log: outcome.log,
         case: None,
         cached: None,
+        access,
     };
     save(&new_record_path(session)?, &record)?;
     Ok(exec::exit_code(outcome.status))
+}
+
+/// Runs a test, and watches it if the user asked for that.
+fn watch<T>(
+    settings: &Settings,
+    command: Command,
+    run: impl FnOnce(Command) -> anyhow::Result<T>,
+) -> anyhow::Result<(T, Access)> {
+    match &settings.sandbox {
+        Some(sandbox) => sandbox.watch(command, run),
+        None => Ok((run(command)?, Access::default())),
+    }
 }
 
 /// Runs a single test. nextest handles its output, and may kill it together with this process, so
@@ -337,7 +365,7 @@ fn record(session: &Path, settings: &Settings, mut command: Command) -> anyhow::
 fn record_nextest(
     session: &Path,
     settings: &Settings,
-    mut command: Command,
+    command: Command,
     case: Option<String>,
 ) -> anyhow::Result<ExitCode> {
     let cached = settings
@@ -357,6 +385,7 @@ fn record_nextest(
         log: Log::default(),
         case,
         cached,
+        access: Access::default(),
     };
     let path = new_record_path(session)?;
     save(&path, &record)?;
@@ -365,7 +394,10 @@ fn record_nextest(
         return Ok(ExitCode::SUCCESS);
     }
     let start = Instant::now();
-    let status = command.status().context("failed to run the test")?;
+    let (status, access) = watch(settings, command, |mut command| {
+        command.status().context("failed to run the test")
+    })?;
+    record.access = access;
     if status.code().is_none() {
         eprintln!("test process ended abnormally: {status}");
     }

@@ -10,6 +10,7 @@ use cargo_metadata::Package;
 
 use crate::{
     cli::RunArgs,
+    config::FILE,
     embedded::embeds_folder,
     entry::{self, Entry},
     exec::{self, Log, Outcome, Stream},
@@ -17,6 +18,7 @@ use crate::{
     included::Included,
     junit::Report,
     key::{Key, KeyBuilder, SAME_INPUTS, unmatched_inputs},
+    sandbox::{self, Access, Sandbox},
     store::{Store, last_name, max_size_mb},
     summary::{Reason, State, Summary},
     task::{Group, Task},
@@ -50,6 +52,16 @@ pub fn run(args: &RunArgs) -> anyhow::Result<bool> {
         for (place, pattern) in unmatched_inputs(&workspace)? {
             eprintln!("warning: `{pattern}` in {place} matches no file");
         }
+    }
+
+    if args.sandbox {
+        for task in &tasks {
+            Sandbox::new(&workspace, task)?;
+        }
+        ensure!(
+            runner.can_group(),
+            "--sandbox does not work with a custom runner or rustdoc"
+        );
     }
 
     let mut summary = Summary::default();
@@ -110,6 +122,10 @@ struct Runner<'a> {
 }
 
 impl Runner<'_> {
+    const fn ignores_results(&self) -> bool {
+        self.args.force || self.args.sandbox
+    }
+
     fn can_group(&self) -> bool {
         let conflict = hook_conflict(self.workspace.root());
         if let Some(place) = &conflict {
@@ -120,22 +136,21 @@ impl Runner<'_> {
         conflict.is_none()
     }
 
-    /// Tests several packages with a single command, which skips the cached ones.
-    fn run_group(
+    /// Reuses the results of cached packages, and returns their names and the other packages.
+    fn pending<'a>(
         &self,
         task: &Task,
-        group: Group,
-        packages: &[&Package],
+        packages: &[&'a Package],
+        key_command: &[String],
         summary: &mut Summary,
-    ) -> anyhow::Result<()> {
-        let key_command = group.key_command(&task.extra);
+    ) -> anyhow::Result<(BTreeSet<String>, Vec<Pending<'a>>)> {
         let mut skip = BTreeSet::new();
         let mut pending = Vec::new();
         let keys = KeyBuilder::new(self.workspace)?;
         for &package in packages {
             let label = format!("{} {}", task.name, package.name);
             let (key, hit) = self.look_up(task, package, &label, || {
-                keys.group_key(package, &task.name, &key_command, packages)
+                keys.group_key(package, &task.name, key_command, packages)
             });
             if self.use_hit(task, package, &label, key.as_ref(), hit.as_ref(), summary)? {
                 skip.insert(package.name.to_string());
@@ -148,11 +163,29 @@ impl Runner<'_> {
                 });
             }
         }
+        Ok((skip, pending))
+    }
+
+    /// Tests several packages with a single command, which skips the cached ones.
+    fn run_group(
+        &self,
+        task: &Task,
+        group: Group,
+        packages: &[&Package],
+        summary: &mut Summary,
+    ) -> anyhow::Result<()> {
+        let key_command = group.key_command(&task.extra);
+        let (skip, pending) = self.pending(task, packages, &key_command, summary)?;
         if pending.is_empty() || self.args.dry_run {
             return Ok(());
         }
 
-        let session = Session::new(group, skip, self.case_settings(group, &pending)?)?;
+        let sandbox = self
+            .args
+            .sandbox
+            .then(|| Sandbox::new(self.workspace, task));
+        let sandbox = sandbox.transpose()?;
+        let session = Session::new(group, skip, self.case_settings(group, &pending)?, sandbox)?;
         let run: Vec<_> = pending.iter().map(|pending| pending.package).collect();
         let line = group.command(&session.cargo_args(), packages, &run, &task.extra);
         let mut command = exec::command(&line, self.workspace.root())?;
@@ -202,6 +235,10 @@ impl Runner<'_> {
                 .iter()
                 .map(|record| (&record.test, record.success))
                 .collect();
+            let undeclared = self.undeclared(task, package, key.as_ref(), &included, &own)?;
+            if undeclared {
+                summary.fail(format!("{label} (undeclared inputs, see above)"));
+            }
             if !outcome.status.success() && last.values().any(|success| !success) {
                 let stale = key.as_ref().filter(|_| verifying);
                 summary.finish(&label, State::Failed, duration);
@@ -211,6 +248,10 @@ impl Runner<'_> {
             summary.finish(&label, State::Passed, duration);
             if own.iter().any(|record| !record.success) {
                 summary.not_cached(&label, "it has flaky or unfinished tests");
+                continue;
+            }
+            if undeclared {
+                summary.not_cached(&label, "it uses undeclared files");
                 continue;
             }
             let Some(key) = key else { continue };
@@ -255,7 +296,7 @@ impl Runner<'_> {
             packages,
             cache_dir: self.store.local().root().to_owned(),
             std_libs: self.workspace.std_libs()?,
-            reuse: !self.args.force && !self.args.verify,
+            reuse: !self.args.verify && !self.ignores_results(),
             max_age: self.store.max_age(),
         }))
     }
@@ -308,7 +349,11 @@ impl Runner<'_> {
         let (key, mut hit) = self.look_up(task, package, &label, || {
             self.key(task, package, &key_command)
         });
-        if let (None, Some(key), true) = (&hit, &key, task.collect_artifacts && !self.args.force) {
+        if let (None, Some(key), true) = (
+            &hit,
+            &key,
+            task.collect_artifacts && !self.ignores_results(),
+        ) {
             hit = self.store.get(&key.in_folder(self.workspace.root()));
         }
         if self.use_hit(task, package, &label, key.as_ref(), hit.as_ref(), summary)?
@@ -375,7 +420,7 @@ impl Runner<'_> {
             return (None, None);
         }
         let found = compute().and_then(|key| {
-            if self.args.force {
+            if self.ignores_results() {
                 return Ok((key, None));
             }
             match self.store.get(&key.hash) {
@@ -451,6 +496,39 @@ impl Runner<'_> {
         Ok(false)
     }
 
+    /// Shows the files that the tests of a package used without being in its key, and returns
+    /// whether there are any.
+    fn undeclared(
+        &self,
+        task: &Task,
+        package: &Package,
+        key: Option<&Key>,
+        included: &Included<'_>,
+        records: &[Record],
+    ) -> anyhow::Result<bool> {
+        let Some(key) = key.filter(|_| self.args.sandbox) else {
+            return Ok(false);
+        };
+        let mut access = Access::default();
+        for record in records {
+            access.used.extend(record.access.used.iter().cloned());
+            access.missing.extend(record.access.missing.iter().cloned());
+        }
+        let files = included.missing_from(key, package)?;
+        let key = key.with_included(self.workspace.root(), &files)?;
+        let access = sandbox::undeclared(access, &key, package, &task.name, self.workspace)?;
+        if access == Access::default() {
+            return Ok(false);
+        }
+        eprintln!(
+            "cachew: the tests of {} use files that are not part of the key. If results depend on \
+             them, declare them in {FILE}:\n\n{}",
+            package.name,
+            sandbox::suggestion(&access, &task.name, package)
+        );
+        Ok(true)
+    }
+
     /// The test suites that nextest just reported, by package.
     fn collect_report(
         &self,
@@ -523,6 +601,9 @@ impl Runner<'_> {
         };
         if self.args.force {
             return Reason::new("forced");
+        }
+        if self.args.sandbox {
+            return Reason::new("in the sandbox");
         }
         let (package, task) = (&package.name, &task.name);
         let last = self

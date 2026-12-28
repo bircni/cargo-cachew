@@ -43,6 +43,10 @@ pub struct RunArgs {
     /// Re-run cached tasks and fail if a cached success no longer succeeds
     #[arg(long, conflicts_with = "dry_run")]
     pub verify: bool,
+    /// Run all tests and find files of the workspace that they use, but that are not part of the
+    /// key. Fails if there are any. Needs strace on Linux
+    #[arg(long, conflicts_with_all = ["force", "verify", "dry_run"])]
+    pub sandbox: bool,
     /// Show what would run, and why, without running it
     #[arg(long)]
     pub dry_run: bool,

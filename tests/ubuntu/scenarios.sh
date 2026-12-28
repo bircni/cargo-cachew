@@ -10,6 +10,7 @@ N=11
 cachew(){ "$BIN" cachew "$@" >out 2>&1; echo $? >code; }
 ok(){ local t; [ "$(cat code)" = 0 ] || die "expected success"; for t in "$@"; do grep -qF -- "$t" out || die "missing: $t"; done; }
 bad(){ local t; [ "$(cat code)" != 0 ] || die "expected failure"; for t in "$@"; do grep -qF -- "$t" out || die "missing: $t"; done; }
+ok_text(){ grep -qF -- "$1" out || die "missing: $1"; }
 no(){ ! grep -qF -- "$1" out || die "unexpected: $1"; }
 die(){ echo "FAIL $NAME: $1"; tail -40 out; exit 1; }
 I="changed: included file:"
@@ -40,6 +41,10 @@ s_runtime(){ cachew run test -p runtime; ok "1 ran"; : > docs/reference.md; cach
   cachew run test -p runtime --verify; bad "cached success is stale"
   printf 'generated text\n' > docs/reference.md; printf '[packages.runtime]\ninputs = ["../../docs/*.md", "../../reference-data/**/*"]\n' > .cachew.toml
   cachew run test -p runtime; ok "1 ran"; mkdir reference-data; echo bad > reference-data/a.txt; cachew run test -p runtime; bad "reference-data/a.txt (new)"; }
+s_sandbox(){ cachew run test --sandbox; bad "../../docs/reference.md" "failed: test runtime (undeclared inputs" "$N ran, 1 failed"
+  [ "$(uname)" = Darwin ] || ok_text "../../reference-data/a.txt"
+  sed -n '/^\[packages/,/^]/p' out > .cachew.toml; cachew run test --sandbox; ok "$N ran, 0 failed"; cachew run test; ok "$N cached"
+  : > docs/reference.md; cachew run test; bad "run test runtime (changed: runtime:input:../../docs/reference.md)" "$((N-1)) cached"; }
 s_checkouts(){ cp -R . ../second; cachew run test; ok "$N ran"; cd ../second; cachew run test; ok "$N cached, 0 ran"
   echo broken > shared/catalog.json; cachew run test; bad "$((N-3)) cached, 3 ran"; }
 s_old_layout(){ rustup run 1.90.0 cargo -V >/dev/null 2>&1 || { echo "SKIP $NAME: no Rust 1.90"; exit 0; }
@@ -49,7 +54,7 @@ s_old_layout(){ rustup run 1.90.0 cargo -V >/dev/null 2>&1 || { echo "SKIP $NAME
 
 one(){ NAME=$1; mkdir -p "$WORK/$1"; cp -R "$TEMPLATE" "$WORK/$1/ws"; cd "$WORK/$1/ws" || exit 1; rm -rf target
   git init -q .; export CACHEW_CACHE_DIR="$WORK/$1/cache"; local began=$SECONDS; "s_$1"; echo "PASS $1 ($((SECONDS-began))s)"; }
-[ $# -gt 0 ] || set -- included dependent_only profiles no_run junit patterns runtime checkouts old_layout
+[ $# -gt 0 ] || set -- included dependent_only profiles no_run junit patterns runtime sandbox checkouts old_layout
 pids=(); fail=0
 for s in "$@"; do while [ "$(jobs -rp | wc -l)" -ge "${PARALLEL:-3}" ]; do sleep 0.2; done; ( one "$s" ) & pids+=($!); done
 for p in "${pids[@]}"; do wait "$p" || fail=1; done

@@ -8,14 +8,17 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet, hash_map::Entry},
     fs,
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 use anyhow::{Context as _, bail, ensure};
 use object::{
     FileFlags, Object as _, ObjectSection as _, ObjectSymbol as _, RelocationKind,
-    RelocationTarget, SectionIndex, SectionKind, SymbolIndex, read::archive::ArchiveFile,
+    RelocationTarget, SectionFlags, SectionIndex, SectionKind, SymbolIndex, SymbolKind, elf,
+    read::archive::ArchiveFile,
 };
+
+use crate::objects::Objects;
 
 /// Set in Mach-O files whose symbols can be moved independently of each other.
 const SUBSECTIONS_VIA_SYMBOLS: u32 = 0x2000;
@@ -34,7 +37,12 @@ const ESCAPES: &[&str] = &[
     "execv",
     "execve",
     "execvp",
+    "execvpe",
+    "execveat",
+    "fexecve",
+    "clone",
     "dlopen",
+    "dlmopen",
     "dlsym",
     "NSClassFromString",
     "objc_getClass",
@@ -46,6 +54,8 @@ struct Atom {
     is_code: bool,
     data: Vec<u8>,
     edges: Vec<Edge>,
+    /// Where the object comes from, as an index into `Binary::origins`.
+    origin: usize,
 }
 
 struct Edge {
@@ -55,8 +65,15 @@ struct Edge {
     target: Target,
 }
 
+/// A position in an atom, which matters if it contains more than one function or constant.
+#[derive(Clone, Copy)]
+struct Place {
+    atom: usize,
+    offset: u64,
+}
+
 enum Target {
-    Atom(usize),
+    Place(Place),
     /// Resolved to all definitions with this name, or else to code outside of the objects.
     Name(String),
 }
@@ -64,11 +81,14 @@ enum Target {
 /// What a test binary was linked from.
 pub struct Binary {
     atoms: Vec<Atom>,
-    globals: HashMap<String, Vec<usize>>,
+    origins: Vec<String>,
+    globals: HashMap<String, Vec<Place>>,
     /// Code that runs before any test.
     initializers: Vec<usize>,
     /// Symbols of the standard library. The toolchain version stands for their code.
     std_symbols: HashSet<String>,
+    /// What comes from shared libraries, if that is known.
+    shared: Option<HashSet<String>>,
 }
 
 /// The outcome for one test.
@@ -81,59 +101,20 @@ pub enum Reach {
 
 impl Binary {
     pub fn load(path: &Path, std_libs: &Path) -> anyhow::Result<Self> {
-        let data = fs::read(path)?;
-        let linked = fs::metadata(path)?.modified()?;
-        let file = object::File::parse(&*data)?;
-        let map = file.object_map();
-        ensure!(
-            !map.objects().is_empty(),
-            "the binary does not name its object files (this needs macOS and debug info)"
-        );
-        // Sorted, so that the order does not depend on the linker.
-        let mut members: BTreeMap<PathBuf, Vec<Option<Vec<u8>>>> = BTreeMap::new();
-        for object in map.objects() {
-            let path = PathBuf::from(String::from_utf8(object.path().to_vec())?);
-            members
-                .entry(path)
-                .or_default()
-                .push(object.member().map(<[u8]>::to_vec));
-        }
-
+        let objects = Objects::find(path)?;
         let mut binary = Self {
             atoms: Vec::new(),
+            origins: Vec::new(),
             globals: HashMap::new(),
             initializers: Vec::new(),
             std_symbols: std_symbols(std_libs)?,
+            shared: objects.shared,
         };
-        for (path, members) in members {
-            let context = || format!("cannot use object file {}", path.display());
-            let data = fs::read(&path).with_context(context)?;
-            let modified = fs::metadata(&path)?.modified()?;
-            ensure!(
-                modified <= linked,
-                "{} is newer than the test binary",
-                path.display()
-            );
-            if members.iter().all(Option::is_none) {
-                binary.add_object(&data).with_context(context)?;
-                continue;
-            }
-            let archive = ArchiveFile::parse(&*data).with_context(context)?;
-            let mut found = 0;
-            for member in archive.members() {
-                let member = member?;
-                if members.iter().flatten().any(|name| name == member.name()) {
-                    binary
-                        .add_object(member.data(&*data)?)
-                        .with_context(context)?;
-                    found += 1;
-                }
-            }
-            ensure!(
-                found >= members.len(),
-                "{} lacks an object file",
-                path.display()
-            );
+        for file in objects.files {
+            binary.origins.push(file.origin);
+            binary
+                .add_object(&file.data)
+                .with_context(|| format!("cannot use object file {}", file.path.display()))?;
         }
         Ok(binary)
     }
@@ -141,6 +122,7 @@ impl Binary {
     fn add_object(&mut self, data: &[u8]) -> anyhow::Result<()> {
         let file = object::File::parse(data)?;
         let divisible = matches!(file.flags(), FileFlags::MachO { flags, .. } if flags.0 & SUBSECTIONS_VIA_SYMBOLS != 0);
+        let origin = self.origins.len().saturating_sub(1);
         let mut symbols: HashMap<SectionIndex, Vec<(u64, SymbolIndex)>> = HashMap::new();
         for symbol in file.symbols() {
             if let Some(section) = symbol.section_index() {
@@ -151,13 +133,12 @@ impl Binary {
             }
         }
 
-        let mut atom_of_symbol = HashMap::new();
+        let mut places = HashMap::new();
         let mut layout: HashMap<SectionIndex, Vec<(u64, usize)>> = HashMap::new();
         let mut sections = Vec::new();
         for section in file.sections() {
             let name = section.name()?;
-            let debug = section.segment_name()? == Some("__DWARF");
-            if debug || matches!(name, "__compact_unwind" | "__eh_frame") {
+            if !is_loaded(&section)? {
                 continue;
             }
             let (start, end) = (section.address(), section.address() + section.size());
@@ -165,6 +146,9 @@ impl Binary {
             let mut cuts = vec![start];
             if divisible {
                 cuts.extend(own.iter().map(|&(address, _)| address));
+            }
+            if let Some(size) = constant_size(&section)? {
+                cuts.extend((start..end).step_by(size));
             }
             cuts.sort_unstable();
             cuts.dedup();
@@ -186,20 +170,23 @@ impl Binary {
                 self.atoms.push(Atom {
                     is_code: section.kind() == SectionKind::Text,
                     data,
+                    origin,
                     ..Atom::default()
                 });
             }
             for (address, index) in own {
-                let (_, atom) = containing(&atoms, address)?;
-                atom_of_symbol.insert(index, atom);
+                let (start, atom) = containing(&atoms, address)?;
+                let offset = address - start;
+                let place = Place { atom, offset };
+                places.insert(index, place);
                 let symbol = file.symbol_by_index(index)?;
                 let name = symbol.name()?.to_owned();
                 if symbol.is_global() {
-                    self.globals.entry(name.clone()).or_default().push(atom);
+                    self.globals.entry(name.clone()).or_default().push(place);
                 }
                 self.atom(atom)?.names.push(name);
             }
-            if name == "__mod_init_func" {
+            if is_initializer(name) {
                 self.initializers
                     .extend(atoms.iter().map(|&(_, atom)| atom));
             }
@@ -207,9 +194,10 @@ impl Binary {
             sections.push(section);
         }
 
-        for section in sections {
-            self.add_edges(&file, &section, &layout, &atom_of_symbol)?;
+        for section in &sections {
+            self.add_edges(&file, section, &layout, &places)?;
         }
+        self.add_landing_pads(&sections, &layout)?;
         Ok(())
     }
 
@@ -218,15 +206,26 @@ impl Binary {
         file: &object::File<'_>,
         section: &object::Section<'_, '_>,
         layout: &HashMap<SectionIndex, Vec<(u64, usize)>>,
-        atom_of_symbol: &HashMap<SymbolIndex, usize>,
+        places: &HashMap<SymbolIndex, Place>,
     ) -> anyhow::Result<()> {
         let atoms = layout.get(&section.index()).context("unknown section")?;
         for (offset, relocation) in section.relocations() {
             let address = section.address() + offset;
             let (start, from) = containing(atoms, address)?;
+            let mut detail = format!("{:?} {}", relocation.flags(), relocation.addend());
             let target = match relocation.target() {
-                RelocationTarget::Symbol(index) => match atom_of_symbol.get(&index) {
-                    Some(&atom) => Target::Atom(atom),
+                RelocationTarget::Symbol(index)
+                    if let Some(atoms) = constants(file, index, layout)? =>
+                {
+                    // The addend is the position in the section, which other constants change.
+                    detail = format!("{:?}", relocation.flags());
+                    let target = u64::try_from(relocation.addend())?;
+                    let (start, atom) = containing(atoms, target)?;
+                    let offset = target - start;
+                    Target::Place(Place { atom, offset })
+                }
+                RelocationTarget::Symbol(index) => match places.get(&index) {
+                    Some(&place) => Target::Place(place),
                     None => Target::Name(file.symbol_by_index(index)?.name()?.to_owned()),
                 },
                 RelocationTarget::Section(index) => {
@@ -242,18 +241,57 @@ impl Binary {
                     let atoms = layout
                         .get(&index)
                         .context("relocation to unknown section")?;
-                    Target::Atom(containing(atoms, target)?.1)
+                    let (start, atom) = containing(atoms, target)?;
+                    let offset = target - start;
+                    Target::Place(Place { atom, offset })
                 }
                 RelocationTarget::Absolute | _ => {
                     bail!("unsupported relocation {relocation:?}")
                 }
             };
-            let detail = format!("{:?} {}", relocation.flags(), relocation.addend());
             self.atom(from)?.edges.push(Edge {
                 offset: address - start,
                 detail: without_symbol_number(&detail),
                 target,
             });
+        }
+        Ok(())
+    }
+
+    /// In ELF files, a table says where a function continues after a panic. Only the unwind info
+    /// refers to it, but its name has the name of the function.
+    fn add_landing_pads(
+        &mut self,
+        sections: &[object::Section<'_, '_>],
+        layout: &HashMap<SectionIndex, Vec<(u64, usize)>>,
+    ) -> anyhow::Result<()> {
+        let mut tables: HashMap<&str, Vec<usize>> = HashMap::new();
+        for section in sections {
+            if let Some(function) = section.name()?.strip_prefix(".gcc_except_table") {
+                let atoms = layout.get(&section.index()).into_iter().flatten();
+                let atoms = atoms.map(|&(_, atom)| atom);
+                tables.entry(function).or_default().extend(atoms);
+            }
+        }
+        for section in sections {
+            let Some(function) = section.name()?.strip_prefix(".text") else {
+                continue;
+            };
+            // Without a section for each function, there is one table for all of them.
+            let own = tables.get(function).into_iter();
+            let common = tables.get("").filter(|_| !function.is_empty());
+            for &table in own.chain(common).flatten() {
+                for &(_, atom) in layout.get(&section.index()).into_iter().flatten() {
+                    self.atom(atom)?.edges.push(Edge {
+                        offset: 0,
+                        detail: "landing pads".to_owned(),
+                        target: Target::Place(Place {
+                            atom: table,
+                            offset: 0,
+                        }),
+                    });
+                }
+            }
         }
         Ok(())
     }
@@ -282,8 +320,8 @@ impl Binary {
         let mut referrers: HashMap<usize, Vec<usize>> = HashMap::new();
         for (index, atom) in self.atoms.iter().enumerate() {
             for edge in &atom.edges {
-                for &target in self.definitions(&edge.target) {
-                    referrers.entry(target).or_default().push(index);
+                for target in self.definitions(&edge.target) {
+                    referrers.entry(target.atom).or_default().push(index);
                 }
             }
         }
@@ -328,9 +366,9 @@ impl Binary {
         found
     }
 
-    fn definitions<'a>(&'a self, target: &'a Target) -> &'a [usize] {
+    fn definitions<'a>(&'a self, target: &'a Target) -> &'a [Place] {
         match target {
-            Target::Atom(atom) => std::slice::from_ref(atom),
+            Target::Place(place) => std::slice::from_ref(place),
             Target::Name(name) => self.globals.get(name).map_or(&[], Vec::as_slice),
         }
     }
@@ -364,21 +402,34 @@ impl Binary {
                 let definitions = self.definitions(&edge.target);
                 let count = definitions.len();
                 hasher.update(format!("\0{} {} {count}\0", edge.offset, edge.detail).as_bytes());
-                for &definition in definitions {
-                    hasher.update(&(number(definition, &mut queue) as u64).to_le_bytes());
+                for definition in definitions {
+                    hasher.update(&(number(definition.atom, &mut queue) as u64).to_le_bytes());
+                    hasher.update(&definition.offset.to_le_bytes());
+                    if count > 1 {
+                        // Only one of them was linked, and it matters which one changed.
+                        hasher.update(self.origin(definition.atom).as_bytes());
+                    }
                 }
                 if let (Target::Name(name), []) = (&edge.target, definitions) {
                     if escapes(name) {
                         return Ok(Reach::Unknown("they can start other programs"));
                     }
                     if !self.is_known(name) {
-                        return Ok(Reach::Unknown("they use code without debug info"));
+                        return Ok(Reach::Unknown(
+                            "they use code whose object file was not found",
+                        ));
                     }
                     hasher.update(name.as_bytes());
                 }
             }
         }
         Ok(Reach::Hash(hasher.finalize().to_hex().to_string()))
+    }
+
+    fn origin(&self, atom: usize) -> &str {
+        let atom = self.atoms.get(atom);
+        let origin = atom.and_then(|atom| self.origins.get(atom.origin));
+        origin.map_or("", String::as_str)
     }
 
     /// Whether other inputs stand for the code behind an external name: the toolchain for the
@@ -388,10 +439,63 @@ impl Binary {
         if name.contains("section$") || name.contains("segment$") {
             return false;
         }
-        self.std_symbols.contains(name)
-            || rustc_demangle::try_demangle(strip_underscore(name)).is_err()
-            || demangle(name).starts_with("__rustc::")
+        if self.std_symbols.contains(name) || demangle(name).starts_with("__rustc::") {
+            return true;
+        }
+        rustc_demangle::try_demangle(strip_underscore(name)).is_err()
+            && self.shared.as_ref().is_none_or(|shared| {
+                // The linker defines the table of addresses.
+                shared.contains(name) || name == "_GLOBAL_OFFSET_TABLE_"
+            })
     }
+}
+
+/// Whether a section is in memory when the program runs, except for unwind info: that refers to all
+/// functions of a file.
+fn is_loaded(section: &object::Section<'_, '_>) -> anyhow::Result<bool> {
+    let unwind_info = ["__compact_unwind", "__eh_frame", ".eh_frame"];
+    if unwind_info.contains(&section.name()?) {
+        return Ok(false);
+    }
+    Ok(
+        if let SectionFlags::Elf { sh_flags, .. } = section.flags() {
+            sh_flags.0 & elf::SHF_ALLOC.0 != 0
+        } else {
+            section.segment_name()? != Some("__DWARF")
+        },
+    )
+}
+
+/// The size of the entries, if a section consists of independent constants. ELF linkers move and
+/// merge them one by one, so nothing can rely on their neighbours.
+fn constant_size(section: &object::Section<'_, '_>) -> anyhow::Result<Option<usize>> {
+    let size = section.name()?.strip_prefix(".rodata.cst");
+    let size = size.and_then(|size| size.split('.').next()?.parse().ok());
+    let is_merged = matches!(section.flags(), SectionFlags::Elf { sh_flags, .. } if sh_flags.0 & elf::SHF_MERGE.0 != 0);
+    Ok(size.filter(|&size| is_merged && size > 0))
+}
+
+/// The entries, if a symbol stands for a whole section of independent constants.
+fn constants<'a>(
+    file: &object::File<'_>,
+    symbol: SymbolIndex,
+    layout: &'a HashMap<SectionIndex, Vec<(u64, usize)>>,
+) -> anyhow::Result<Option<&'a Vec<(u64, usize)>>> {
+    let symbol = file.symbol_by_index(symbol)?;
+    let Some(index) = symbol
+        .section_index()
+        .filter(|_| symbol.kind() == SymbolKind::Section)
+    else {
+        return Ok(None);
+    };
+    let size = constant_size(&file.section_by_index(index)?)?;
+    Ok(size.and_then(|_| layout.get(&index)))
+}
+
+/// Whether a section lists functions that run before `main`.
+fn is_initializer(name: &str) -> bool {
+    let elf = [".init_array", ".preinit_array", ".ctors"];
+    name == "__mod_init_func" || elf.iter().any(|section| name.starts_with(section))
 }
 
 /// The atom that contains an address, with its start.

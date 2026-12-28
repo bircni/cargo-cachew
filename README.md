@@ -168,7 +168,9 @@ By default, a change in a package runs all of its tests again. With `test-cases 
 test can reach. If those stayed the same, the test is skipped. This helps with slow tests; the
 package still has to be compiled.
 
-- It needs macOS and debug info. Elsewhere, all tests of the package run.
+- On macOS it needs debug info, and on Linux incremental compilation. Cargo turns both on by default
+  for tests, but many CI setups turn off incremental compilation. Elsewhere, and with
+  optimization, all tests of the package run.
 - Tests that can start other programs always run.
 - Any other change, for example to a fixture, `Cargo.toml` or a variable, runs all tests again.
 - **Do not use it for tests that read the source code of their own package**, because cachew does

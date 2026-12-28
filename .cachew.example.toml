@@ -34,7 +34,7 @@ inputs = ["../*/src/**/*.rs"]
 env = ["TEST_LOG"]
 
 [packages.app]
-# Also remember single tests. Only for `nextest`, and only on macOS. See the README first.
+# Also remember single tests. Only for `nextest`. See the README first.
 test-cases = true
 
 [cache]

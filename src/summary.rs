@@ -111,12 +111,6 @@ impl Summary {
         self.failures.is_empty()
     }
 
-    pub fn has_cached(&self, task: &str) -> bool {
-        self.rows
-            .iter()
-            .any(|row| row.state == State::Cached && row.label.split(' ').next() == Some(task))
-    }
-
     fn count(&self, state: State) -> usize {
         self.rows.iter().filter(|row| row.state == state).count()
     }

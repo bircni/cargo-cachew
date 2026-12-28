@@ -1,4 +1,5 @@
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     fs,
     time::{Duration, Instant, SystemTime},
@@ -14,11 +15,12 @@ use crate::{
     exec::{self, Log, Outcome, Stream},
     hook::{CaseSettings, Record, Session},
     included::Included,
+    junit::Report,
     key::{Key, KeyBuilder, SAME_INPUTS, unmatched_inputs},
     store::{Store, last_name, max_size_mb},
     summary::{Reason, State, Summary},
     task::{Group, Task},
-    workspace::{Workspace, hook_conflict, writes_junit},
+    workspace::{Workspace, hook_conflict},
 };
 
 /// Runs the requested tasks and returns whether all of them succeeded.
@@ -40,6 +42,7 @@ pub fn run(args: &RunArgs) -> anyhow::Result<bool> {
         args,
         workspace: &workspace,
         store: Store::new(&workspace.config, workspace.root())?,
+        report: RefCell::default(),
     };
     let packages = workspace.select(&args.package, &args.exclude)?;
 
@@ -51,6 +54,10 @@ pub fn run(args: &RunArgs) -> anyhow::Result<bool> {
 
     let mut summary = Summary::default();
     for task in &tasks {
+        if task.group == Some(Group::Nextest) {
+            let report = Report::find(workspace.root(), workspace.target_dir(), &task.extra);
+            runner.report.replace(report);
+        }
         match task.group.filter(|_| runner.can_group()) {
             Some(group) if args.isolated => {
                 for &package in &packages {
@@ -64,15 +71,11 @@ pub fn run(args: &RunArgs) -> anyhow::Result<bool> {
                 }
             }
         }
-        if !args.dry_run
-            && task.group == Some(Group::Nextest)
-            && summary.has_cached(&task.name)
-            && writes_junit(workspace.root(), &task.extra)
+        if let Some(report) = runner.report.take()
+            && !args.dry_run
+            && let Err(error) = report.finish()
         {
-            eprintln!(
-                "warning: the JUnit report of nextest does not have the tests of cached packages, \
-                 and is not updated if all are cached; use --force where you need it"
-            );
+            eprintln!("warning: the JUnit report is incomplete: {error:#}");
         }
     }
     if !args.dry_run {
@@ -102,6 +105,8 @@ struct Runner<'a> {
     args: &'a RunArgs,
     workspace: &'a Workspace,
     store: Store,
+    /// The `JUnit` report of the current task, if nextest writes one.
+    report: RefCell<Option<Report>>,
 }
 
 impl Runner<'_> {
@@ -157,6 +162,7 @@ impl Runner<'_> {
         let start = SystemTime::now();
         let outcome = exec::run(command, false)?;
         let mut records = session.records()?;
+        let suites = self.collect_report(start, &outcome);
         if group == Group::Nextest {
             self.save_cases(
                 &unchanged_packages(self.workspace, task, &pending, packages, &key_command)?,
@@ -214,16 +220,10 @@ impl Runner<'_> {
                 continue;
             };
             let oldest = own.iter().filter_map(|record| record.cached).min();
-            let log = match group {
-                Group::CargoTest => own.into_iter().flat_map(|record| record.log.0).collect(),
-                Group::Nextest => {
-                    let line = format!("        PASS {} tests of {}\n", own.len(), package.name);
-                    vec![(Stream::Stderr, line.into_bytes())]
-                }
-            };
-            let log = Log(log);
+            let log = log_of(group, own, package);
             let mut entry = Entry::new(key.hash.clone(), duration, log, Vec::new());
             entry.created = oldest.unwrap_or(entry.created);
+            entry.junit = suites_of(suites.as_ref(), package);
             self.save(task, package, &key, &entry);
         }
         Ok(())
@@ -321,6 +321,7 @@ impl Runner<'_> {
         let process = exec::command(&command, self.workspace.root())?;
         let outcome = exec::run(process, task.collect_artifacts)?;
         let duration = start.elapsed();
+        let suites = self.collect_report(start_time, &outcome);
         if !outcome.status.success() {
             summary.finish(&label, State::Failed, duration);
             let stale = hit.as_ref().map(|hit| hit.key.as_str());
@@ -354,7 +355,8 @@ impl Runner<'_> {
         } else {
             key.hash.clone()
         };
-        let entry = Entry::new(hash, duration, outcome.log, files);
+        let mut entry = Entry::new(hash, duration, outcome.log, files);
+        entry.junit = suites_of(suites.as_ref(), package);
         self.save(task, package, &key, &entry);
         Ok(())
     }
@@ -449,6 +451,16 @@ impl Runner<'_> {
         Ok(false)
     }
 
+    /// The test suites that nextest just reported, by package.
+    fn collect_report(
+        &self,
+        start: SystemTime,
+        outcome: &Outcome,
+    ) -> Option<BTreeMap<String, String>> {
+        let mut report = self.report.borrow_mut();
+        Some(report.as_mut()?.collect(start, outcome.status.success()))
+    }
+
     /// Reports a failure. `stale` is the hash of a cached success that it disproves.
     fn fail(
         &self,
@@ -491,6 +503,9 @@ impl Runner<'_> {
         entry: &Entry,
     ) -> anyhow::Result<()> {
         entry.restore(self.workspace.target_dir())?;
+        if let Some(report) = self.report.borrow_mut().as_mut() {
+            report.add_cached(entry.junit.as_deref());
+        }
         if !self.args.no_replay {
             entry.log.replay()?;
         }
@@ -531,6 +546,26 @@ impl Runner<'_> {
             eprintln!("warning: could not write to the local cache: {error:#}");
         }
     }
+}
+
+/// The output to show again for a cached package.
+fn log_of(group: Group, records: Vec<Record>, package: &Package) -> Log {
+    Log(match group {
+        Group::CargoTest => records
+            .into_iter()
+            .flat_map(|record| record.log.0)
+            .collect(),
+        Group::Nextest => {
+            let line = format!("        PASS {} tests of {}\n", records.len(), package.name);
+            vec![(Stream::Stderr, line.into_bytes())]
+        }
+    })
+}
+
+/// What to store for a package if there is a report. It is empty for a package without tests.
+fn suites_of(suites: Option<&BTreeMap<String, String>>, package: &Package) -> Option<String> {
+    let suites = suites?.get(package.name.as_str());
+    Some(suites.cloned().unwrap_or_default())
 }
 
 /// The packages whose keys are the same as before the run.

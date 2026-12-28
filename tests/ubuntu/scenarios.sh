@@ -31,7 +31,9 @@ s_profiles(){ T=$(rustc -vV | sed -n 's/^host: //p')
 s_no_run(){ for t in test nextest; do for i in 1 2; do rm -rf target; cachew run $t -p catalog -- --no-run; ok "0 cached, 1 ran, 0 failed" "--no-run is not cached"
     find target -type f -name 'catalog-*' -perm -u+x | grep -q . || die "no test binary"; done; done; }
 s_junit(){ cachew run nextest -- --profile ci; ok "$N ran"; no "JUnit"; grep -q is_valid target/nextest/ci/junit.xml || die "no report"
-  cachew run nextest -- --profile ci; ok "$N cached" "warning: the JUnit report"
+  cachew run nextest -- --profile ci; ok "$N cached"; [ "$(grep -c '<testcase ' target/nextest/ci/junit.xml)" = 13 ] || die "the report must stay complete"
+  rm target/nextest/ci/junit.xml; echo '// x' >> crates/cli/src/main.rs; cachew run nextest -- --profile ci; ok "$((N-1)) cached, 1 ran"
+  [ "$(grep -c '<testcase ' target/nextest/ci/junit.xml)" = 13 ] || die "the report must have cached packages"
   cachew run nextest --force -- --profile ci; ok "$N ran"; no "JUnit"; }
 s_patterns(){ printf 'inputs = ["shraed/*.json"]\n' > .cachew.toml; cachew run test --dry-run; ok "\`shraed/*.json\` in inputs matches no file"; cachew run check -p leaf-one; ok "1 ran"; no "matches no file"; }
 s_runtime(){ cachew run test -p runtime; ok "1 ran"; : > docs/reference.md; cachew run test -p runtime; ok "1 cached"   # still a documented limit

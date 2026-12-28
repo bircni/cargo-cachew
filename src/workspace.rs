@@ -10,7 +10,7 @@ use cargo_metadata::{DependencyKind, Metadata, MetadataCommand, Node, Package, P
 
 use crate::{
     config::{Config, FILE, PackageConfig},
-    task::{self, flag_value},
+    task,
 };
 
 pub struct Workspace {
@@ -206,33 +206,6 @@ pub fn hook_conflict(root: &Path) -> Option<String> {
             (rustdoc || runner).then(|| path.display().to_string())
         })
     })
-}
-
-/// Whether nextest writes a `JUnit` report when it is started with these arguments.
-pub fn writes_junit(root: &Path, args: &[String]) -> bool {
-    let file = flag_value(args, "--config-file", None).unwrap_or(".config/nextest.toml");
-    let config: Option<toml::Table> = std::fs::read_to_string(root.join(file))
-        .ok()
-        .and_then(|text| text.parse().ok());
-    let Some(profiles) = config.as_ref().and_then(|config| config.get("profile")) else {
-        return false;
-    };
-    let mut name = flag_value(args, "--profile", Some("-P"))
-        .map(str::to_owned)
-        .or_else(|| std::env::var("NEXTEST_PROFILE").ok())
-        .unwrap_or_else(|| "default".to_owned());
-    let mut seen = HashSet::new();
-    while seen.insert(name.clone()) {
-        let profile = profiles.get(&name);
-        let junit = profile.and_then(|profile| profile.get("junit"));
-        if junit.is_some_and(|junit| junit.get("path").is_some()) {
-            return true;
-        }
-        // Every profile falls back to the default one in the end.
-        let parent = profile.and_then(|profile| profile.get("inherits")?.as_str());
-        parent.unwrap_or("default").clone_into(&mut name);
-    }
-    false
 }
 
 /// Where Cargo looks for its configuration, with labels that do not depend on the machine.

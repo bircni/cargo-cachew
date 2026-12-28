@@ -18,6 +18,7 @@ fn entry(path: &str) -> Entry {
             data: vec![0, 1],
         }],
         included: ["shared/a.json".to_owned()].into(),
+        junit: Some("<testsuite>".to_owned()),
     }
 }
 

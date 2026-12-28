@@ -30,6 +30,7 @@ cargo cachew run test -- --release -- --ignored
 cargo cachew run test --dry-run             # what would run, and why
 cargo cachew run test --verify              # re-run cached tasks to find stale successes
 cargo cachew run test --force               # run everything and refresh the cache
+cargo cachew run test --sandbox             # find files that tests use but nobody declared
 cargo cachew gc --max-size-mb 1000          # also: clean, dir
 ```
 
@@ -101,6 +102,31 @@ may exist only on some machines.
 
 The versions of other programs used by custom tasks are not tracked. Run `--verify` regularly,
 for example in a nightly CI job, to find inputs that were not declared.
+
+### Finding undeclared files
+
+```console
+$ cargo cachew run test --sandbox
+...
+cachew: the tests of core use files that are not part of the key. If results depend on them, declare them in .cachew.toml:
+
+[packages.core.tasks.test]
+inputs = [
+    "../../docs/reference.md",
+    "../../testdata/large.json", # does not exist
+]
+```
+
+With `--sandbox`, all tests run while cachew watches which files of the workspace they use. It fails if
+any of them are not part of the key, and does not cache those packages. It is slower than a normal
+run, so use it after adding tests or in a nightly CI job. It does not block access to anything.
+
+- On Linux it needs `strace`, and also covers programs that the tests start and files that they
+  looked for in vain, except in doctests.
+- On macOS it works for `test`, but not for `nextest`. It only sees files that exist and were read. It
+  sets their access times back, and other programs that read files at the same time, such as an
+  editor, can lead to false reports.
+- It does not see environment variables, files outside of the workspace, or what build scripts read.
 
 ## Configuration
 

@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     config::{FILE, LOCAL_FILE},
+    included::normalize,
     store::Local,
     summary::Reason,
     workspace::{Workspace, cargo_config_files},
@@ -156,6 +157,25 @@ impl Key {
             inputs.entry(label).or_insert_with(|| "missing".to_owned());
         }
         Ok(Self::new(inputs))
+    }
+
+    /// All files in the key, given the folders of the local packages in it by label.
+    pub fn files(&self, root: &Path, folders: &BTreeMap<String, &Path>) -> BTreeSet<PathBuf> {
+        self.inputs
+            .keys()
+            .filter_map(|label| {
+                if let Some(file) = label.strip_prefix(INCLUDED) {
+                    return Some(root.join(file));
+                }
+                let (owner, file) = label.split_once(':')?;
+                let dir = match owner {
+                    "workspace" => root,
+                    _ => folders.get(owner)?,
+                };
+                Some(dir.join(file.strip_prefix("input:").unwrap_or(file)))
+            })
+            .map(|file| normalize(&file))
+            .collect()
     }
 
     /// Whether this has all inputs of another key, with the same content.
@@ -461,35 +481,92 @@ fn input_files(base: &Path, owner: &str, pattern: &str) -> anyhow::Result<Vec<Pa
     Ok(files)
 }
 
+/// One list of `inputs` in the configuration.
+struct InputList<'a> {
+    place: String,
+    /// The package and the task that it is for, or all of them.
+    package: Option<&'a Package>,
+    task: Option<&'a str>,
+    dir: &'a Path,
+    patterns: &'a [String],
+}
+
+fn configured_inputs(workspace: &Workspace) -> anyhow::Result<Vec<InputList<'_>>> {
+    let mut lists = vec![InputList {
+        place: "inputs".to_owned(),
+        package: None,
+        task: None,
+        dir: workspace.root(),
+        patterns: &workspace.config.inputs,
+    }];
+    for package in &workspace.metadata.packages {
+        let Some(config) = workspace.package_config(package) else {
+            continue;
+        };
+        let dir = package.manifest_path.as_std_path().parent();
+        let dir = dir.context("manifest has no parent directory")?;
+        lists.push(InputList {
+            place: format!("packages.{}.inputs", package.name),
+            package: Some(package),
+            task: None,
+            dir,
+            patterns: &config.inputs,
+        });
+        for (task, extra) in &config.tasks {
+            lists.push(InputList {
+                place: format!("packages.{}.tasks.{task}.inputs", package.name),
+                package: Some(package),
+                task: Some(task),
+                dir,
+                patterns: &extra.inputs,
+            });
+        }
+    }
+    Ok(lists)
+}
+
 /// The `inputs` patterns that match no file, with the place where they are configured. That can
 /// be a typo, or a file that only exists on some machines.
 pub fn unmatched_inputs(workspace: &Workspace) -> anyhow::Result<Vec<(String, String)>> {
-    let mut places = vec![(
-        "inputs".to_owned(),
-        workspace.root(),
-        &workspace.config.inputs,
-    )];
-    for package in &workspace.metadata.packages {
-        if let Some(config) = workspace.package_config(package) {
-            let dir = package.manifest_path.as_std_path().parent();
-            let dir = dir.context("manifest has no parent directory")?;
-            let place = format!("packages.{}.inputs", package.name);
-            places.push((place, dir, &config.inputs));
-            for (task, extra) in &config.tasks {
-                let place = format!("packages.{}.tasks.{task}.inputs", package.name);
-                places.push((place, dir, &extra.inputs));
-            }
-        }
-    }
     let mut unmatched = Vec::new();
-    for (place, dir, patterns) in places {
-        for pattern in patterns {
-            if input_files(dir, &place, pattern)?.is_empty() {
-                unmatched.push((place.clone(), pattern.clone()));
+    for list in configured_inputs(workspace)? {
+        for pattern in list.patterns {
+            if input_files(list.dir, &list.place, pattern)?.is_empty() {
+                unmatched.push((list.place.clone(), pattern.clone()));
             }
         }
     }
     Ok(unmatched)
+}
+
+/// The patterns that count for a task of a package, as absolute paths. Unlike a key, they also say
+/// something about files that do not exist.
+pub fn declared_inputs(
+    workspace: &Workspace,
+    package: &Package,
+    task: &str,
+) -> anyhow::Result<Vec<glob::Pattern>> {
+    let closure: BTreeSet<_> = workspace
+        .closure(package)?
+        .into_iter()
+        .map(|package| &package.id)
+        .collect();
+    let mut patterns = Vec::new();
+    for list in configured_inputs(workspace)? {
+        let applies = match (list.package, list.task) {
+            (None, _) => true,
+            (Some(owner), None) => closure.contains(&owner.id),
+            (Some(owner), Some(name)) => owner.id == package.id && name == task,
+        };
+        if applies {
+            let dir = glob::Pattern::escape(&list.dir.to_string_lossy());
+            for pattern in list.patterns {
+                let path = normalize(&Path::new(&dir).join(pattern));
+                patterns.push(glob::Pattern::new(&path.to_string_lossy())?);
+            }
+        }
+    }
+    Ok(patterns)
 }
 
 /// A path relative to `base` with `/` separators, so that keys match across machines.

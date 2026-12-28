@@ -131,7 +131,7 @@ fn compile_dir<'a>(workspace: &'a Workspace, package: &'a Package) -> &'a Path {
 }
 
 /// Resolves `..` without touching the rest, except behind symlinks, where it means another folder.
-fn normalize(path: &Path) -> PathBuf {
+pub fn normalize(path: &Path) -> PathBuf {
     let mut result = PathBuf::new();
     for part in path.components() {
         match part {

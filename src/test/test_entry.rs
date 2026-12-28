@@ -16,6 +16,7 @@ fn entry(path: &str) -> Entry {
             executable: true,
             data: vec![0, 1],
         }],
+        included: ["shared/a.json".to_owned()].into(),
     }
 }
 

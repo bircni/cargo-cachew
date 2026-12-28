@@ -226,3 +226,91 @@ fn symlinks_are_followed_and_broken_ones_turn_caching_off() {
             .assert_ok(&["1 ran", "caching is off"]);
     }
 }
+
+/// `core` includes a file from outside of it, and `app` uses that through `core`.
+fn including_workspace() -> crate::support::Workspace {
+    let workspace = workspace();
+    workspace.write("shared/a b.txt", "ok");
+    let core = "pub fn one() -> i32 { TEXT.len() as i32 }\npub const TEXT: &str = include_str!(\"../../shared/a b.txt\");\n#[test]\nfn works() { assert_eq!(TEXT, \"ok\"); }\n";
+    workspace.write("core/src/lib.rs", core);
+    workspace
+}
+
+#[test]
+fn included_files_count_without_being_declared() {
+    let workspace = including_workspace();
+    let run = ["run", "test"];
+    workspace.cachew(&run).assert_ok(&["3 ran"]);
+    workspace.cachew(&run).assert_ok(&["3 cached"]);
+    workspace.write("shared/a b.txt", "broken");
+    let output = workspace.cachew(&run);
+    assert!(!output.success, "the test must see the change");
+    output.assert_has(&[
+        "run test core (changed: included file:shared/a b.txt)",
+        "run test app (changed: included file:shared/a b.txt)",
+        "1 cached, 2 ran, 1 failed",
+    ]);
+    // The results for both states are kept.
+    workspace.write("shared/a b.txt", "ok");
+    workspace.cachew(&run).assert_ok(&["3 cached"]);
+    fs::remove_file(workspace.path().join("shared/a b.txt")).unwrap();
+    assert!(!workspace.cachew(&run).success, "the build is broken");
+}
+
+#[test]
+fn included_files_count_for_every_task() {
+    let workspace = including_workspace();
+    let mut tasks = vec!["check", "clippy", "build"];
+    if crate::support::has_nextest() {
+        tasks.push("nextest");
+    }
+    for task in tasks {
+        // Only the dependent, so that nothing else can find the file for it.
+        let run = ["run", task, "-p", "app"];
+        workspace.write("shared/a b.txt", "ok");
+        workspace.cachew(&run).assert_ok(&["1 ran"]);
+        workspace.cachew(&run).assert_ok(&["1 cached"]);
+        workspace.write("shared/a b.txt", "changed");
+        workspace
+            .cachew(&run)
+            .assert_ok(&["1 ran", "changed: included file:shared/a b.txt"]);
+    }
+}
+
+#[test]
+fn included_files_that_are_ignored_by_git_count() {
+    let workspace = workspace();
+    git(workspace.path(), &["init", "-q"]);
+    workspace.write(".gitignore", "target\n*.gen\n");
+    workspace.write("other/src/a.gen", "1");
+    workspace.write(
+        "other/src/lib.rs",
+        "pub const A: &str = include_str!(\"a.gen\");\n",
+    );
+    let run = ["run", "check", "-p", "other"];
+    workspace.cachew(&run).assert_ok(&["1 ran"]);
+    workspace.cachew(&run).assert_ok(&["1 cached"]);
+    workspace.write("other/src/a.gen", "2");
+    workspace
+        .cachew(&run)
+        .assert_ok(&["1 ran", "included file:other/src/a.gen"]);
+}
+
+#[test]
+fn a_dry_run_points_out_patterns_without_files() {
+    let workspace = workspace();
+    workspace.write("data/a.txt", "1");
+    let config =
+        "inputs = [\"data/*.txt\", \"dta/*.txt\"]\n[packages.core]\ninputs = [\"../data\"]\n";
+    workspace.write(".cachew.toml", config);
+    let output = workspace.cachew(&["run", "check", "--dry-run"]);
+    output.assert_ok(&[
+        "warning: `dta/*.txt` in inputs matches no file",
+        "warning: `../data` in packages.core.inputs matches no file",
+    ]);
+    assert!(!output.stderr.contains("`data/*.txt`"), "{}", output.stderr);
+    // Files can be missing on purpose, so normal runs stay quiet.
+    let output = workspace.cachew(&["run", "check"]);
+    output.assert_ok(&["3 ran"]);
+    assert!(!output.stderr.contains("matches no"), "{}", output.stderr);
+}

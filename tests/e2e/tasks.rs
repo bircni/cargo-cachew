@@ -157,3 +157,22 @@ fn folders_embedded_only_in_tests_do_not_matter() {
         .cachew_env(&run, &cache)
         .assert_ok(&["6 cached, 0 ran"]);
 }
+
+#[test]
+fn building_tests_without_running_them_is_not_cached() {
+    let workspace = workspace();
+    let mut tasks = vec!["test"];
+    if crate::support::has_nextest() {
+        tasks.push("nextest");
+    }
+    for task in tasks {
+        for _ in 0..2 {
+            let target = workspace.path().join("target");
+            let _ = std::fs::remove_dir_all(&target);
+            workspace
+                .cachew(&["run", task, "-p", "other", "--", "--no-run"])
+                .assert_ok(&["1 ran", "--no-run is not cached"]);
+            assert!(target.is_dir(), "{task} must build the tests");
+        }
+    }
+}

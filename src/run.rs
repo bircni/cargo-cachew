@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    time::{Duration, Instant},
+    fs,
+    time::{Duration, Instant, SystemTime},
 };
 
 use anyhow::ensure;
@@ -12,11 +13,12 @@ use crate::{
     entry::{self, Entry},
     exec::{self, Log, Outcome, Stream},
     hook::{CaseSettings, Record, Session},
-    key::{Key, KeyBuilder},
+    included::Included,
+    key::{Key, KeyBuilder, unmatched_inputs},
     store::{Store, last_name, max_size_mb},
     summary::{Reason, State, Summary},
     task::{Group, Task},
-    workspace::{Workspace, hook_conflict},
+    workspace::{Workspace, hook_conflict, writes_junit},
 };
 
 /// Runs the requested tasks and returns whether all of them succeeded.
@@ -41,6 +43,12 @@ pub fn run(args: &RunArgs) -> anyhow::Result<bool> {
     };
     let packages = workspace.select(&args.package, &args.exclude)?;
 
+    if args.dry_run {
+        for (place, pattern) in unmatched_inputs(&workspace)? {
+            eprintln!("warning: `{pattern}` in {place} matches no file");
+        }
+    }
+
     let mut summary = Summary::default();
     for task in &tasks {
         match task.group.filter(|_| runner.can_group()) {
@@ -55,6 +63,16 @@ pub fn run(args: &RunArgs) -> anyhow::Result<bool> {
                     runner.run_one(task, package, &mut summary)?;
                 }
             }
+        }
+        if !args.dry_run
+            && task.group == Some(Group::Nextest)
+            && summary.has_cached(&task.name)
+            && writes_junit(workspace.root(), &task.extra)
+        {
+            eprintln!(
+                "warning: the JUnit report of nextest does not have the tests of cached packages, \
+                 and is not updated if all are cached; use --force where you need it"
+            );
         }
     }
     if !args.dry_run {
@@ -111,10 +129,9 @@ impl Runner<'_> {
         let keys = KeyBuilder::new(self.workspace)?;
         for &package in packages {
             let label = format!("{} {}", task.name, package.name);
-            let key = self.checked_key(task, package, &label, || {
+            let (key, hit) = self.look_up(task, package, &label, || {
                 keys.group_key(package, &key_command, packages)
             });
-            let hit = self.lookup(key.as_ref());
             if self.use_hit(task, package, &label, key.as_ref(), hit.as_ref(), summary)? {
                 skip.insert(package.name.to_string());
             } else {
@@ -137,6 +154,7 @@ impl Runner<'_> {
         if group == Group::CargoTest {
             session.install(&mut command);
         }
+        let start = SystemTime::now();
         let outcome = exec::run(command, false)?;
         let mut records = session.records()?;
         if group == Group::Nextest {
@@ -161,6 +179,7 @@ impl Runner<'_> {
 
         // A result only belongs to its key if the inputs stayed the same during the run.
         let keys = KeyBuilder::new(self.workspace)?;
+        let included = Included::scan(self.workspace);
         for Pending {
             package,
             label,
@@ -189,11 +208,11 @@ impl Runner<'_> {
                 continue;
             }
             let Some(key) = key else { continue };
-            let now = keys.group_key(package, &key_command, packages).ok();
-            if now.as_ref() != Some(&key) {
+            let now = keys.group_key(package, &key_command, packages);
+            let Some(key) = self.key_after_run(package, &key, now, &included, start) else {
                 summary.not_cached(&label, "its inputs changed while it ran");
                 continue;
-            }
+            };
             let log = match group {
                 Group::CargoTest => own.into_iter().flat_map(|record| record.log.0).collect(),
                 Group::Nextest => {
@@ -223,7 +242,7 @@ impl Runner<'_> {
                 config.is_some_and(|config| config.test_cases)
             })
             .filter_map(|pending| {
-                let context = pending.key.as_ref()?.without_compiled_sources();
+                let context = pending.key.as_ref()?.base().without_compiled_sources();
                 Some((pending.package.name.to_string(), context))
             })
             .collect();
@@ -281,8 +300,8 @@ impl Runner<'_> {
         let command = task.command_for(package);
         let key_command = task.key_command_for(package);
         // Earlier tasks can change files, so hash everything again for each task.
-        let key = self.checked_key(task, package, &label, || self.key(package, &key_command));
-        let mut hit = self.lookup(key.as_ref());
+        let (key, mut hit) =
+            self.look_up(task, package, &label, || self.key(package, &key_command));
         if let (None, Some(key), true) = (&hit, &key, task.collect_artifacts && !self.args.force) {
             hit = self.store.get(&key.in_folder(self.workspace.root()));
         }
@@ -292,7 +311,7 @@ impl Runner<'_> {
             return Ok(());
         }
 
-        let start = Instant::now();
+        let (start, start_time) = (Instant::now(), SystemTime::now());
         let process = exec::command(&command, self.workspace.root())?;
         let outcome = exec::run(process, task.collect_artifacts)?;
         let duration = start.elapsed();
@@ -304,10 +323,12 @@ impl Runner<'_> {
         summary.finish(&label, State::Passed, duration);
         let Some(key) = key else { return Ok(()) };
         // A result only belongs to the key if the inputs stayed the same during the run.
-        if self.key(package, &key_command).ok().as_ref() != Some(&key) {
+        let now = self.key(package, &key_command);
+        let included = Included::scan(self.workspace);
+        let Some(key) = self.key_after_run(package, &key, now, &included, start_time) else {
             summary.not_cached(&label, "its inputs changed while it ran");
             return Ok(());
-        }
+        };
         let files = if task.collect_artifacts {
             match entry::collect_artifacts(&outcome.captured, self.workspace.target_dir()) {
                 Ok(files) => files,
@@ -332,30 +353,64 @@ impl Runner<'_> {
         Ok(())
     }
 
-    /// Computes a key, unless caching is turned off for the package or its inputs are unreadable.
-    fn checked_key(
+    /// Computes a key and looks for a result. There is no key if caching is turned off or if inputs
+    /// are unreadable.
+    fn look_up(
         &self,
         task: &Task,
         package: &Package,
         label: &str,
         compute: impl FnOnce() -> anyhow::Result<Key>,
-    ) -> Option<Key> {
+    ) -> (Option<Key>, Option<Entry>) {
         let config = self.workspace.package_config(package);
-        if config.is_some_and(|config| config.no_cache.applies_to(&task.name)) {
-            return None;
+        if task.no_run || config.is_some_and(|config| config.no_cache.applies_to(&task.name)) {
+            return (None, None);
         }
-        match compute() {
-            Ok(key) => Some(key),
+        let found = compute().and_then(|key| {
+            if self.args.force {
+                return Ok((key, None));
+            }
+            match self.store.get(&key.hash) {
+                Some(entry) if !entry.included.is_empty() => {
+                    let key = key.with_included(self.workspace.root(), &entry.included)?;
+                    let hit = self.store.get(&key.hash);
+                    Ok((key, hit))
+                }
+                hit => Ok((key, hit)),
+            }
+        });
+        match found {
+            Ok((key, hit)) => (Some(key), hit),
             Err(error) => {
                 eprintln!("warning: not caching {label}: {error:#}");
-                None
+                (None, None)
             }
         }
     }
 
-    fn lookup(&self, key: Option<&Key>) -> Option<Entry> {
-        key.filter(|_| !self.args.force)
-            .and_then(|key| self.store.get(&key.hash))
+    /// Adds the files that the compiler included to a key. Returns nothing if any input changed
+    /// since `start`, because the result then belongs to neither state.
+    fn key_after_run(
+        &self,
+        package: &Package,
+        before: &Key,
+        now: anyhow::Result<Key>,
+        included: &Included<'_>,
+        start: SystemTime,
+    ) -> Option<Key> {
+        let now = now.ok().filter(|now| *now == before.base())?;
+        let mut files = included.missing_from(&now, package).ok()?;
+        files.extend(before.included());
+        let root = self.workspace.root();
+        let is_new = |file: &String| {
+            let modified = fs::metadata(root.join(file)).and_then(|file| file.modified());
+            modified.is_ok_and(|modified| modified > start)
+        };
+        if files.iter().any(is_new) {
+            return None;
+        }
+        let key = now.with_included(root, &files).ok()?;
+        key.extends(before).then_some(key)
     }
 
     /// Reports what happens to a package, and reuses the cached result if there is one. Returns
@@ -408,6 +463,10 @@ impl Runner<'_> {
 
     fn save(&self, task: &Task, package: &Package, key: &Key, entry: &Entry) {
         self.store.put(entry);
+        let included = key.included();
+        if !included.is_empty() {
+            self.store.put(&Entry::pointer(key.base().hash, included));
+        }
         self.remember(task, package, key);
         let project = self.workspace.project();
         self.store
@@ -435,7 +494,11 @@ impl Runner<'_> {
 
     fn reason(&self, task: &Task, package: &Package, key: Option<&Key>) -> Reason {
         let Some(key) = key else {
-            return Reason::new("caching is off");
+            return Reason::new(if task.no_run {
+                "--no-run is not cached"
+            } else {
+                "caching is off"
+            });
         };
         if self.args.force {
             return Reason::new("forced");
@@ -474,7 +537,11 @@ fn unchanged_packages(
         .iter()
         .filter(|pending| {
             let now = keys.group_key(pending.package, &command, packages).ok();
-            pending.key.is_some() && pending.key == now
+            pending
+                .key
+                .as_ref()
+                .map(Key::base)
+                .is_some_and(|key| now == Some(key))
         })
         .map(|pending| pending.package.name.to_string())
         .collect())

@@ -6,18 +6,19 @@ use std::{
 
 use anyhow::Context as _;
 
-use super::setting;
+use super::{now, setting};
 use crate::{config::Config, key::Key};
 
 const ENTRIES: &str = "entries";
 const LAST: &str = "last";
 const CASES: &str = "cases";
 
-/// They are empty files, so their number matters and not their size.
+/// They are tiny files, so their number matters and not their size.
 const MAX_CASES: usize = 100_000;
 
 /// `entries/` holds results by key; `last/` holds the last successful key of each task, which is
-/// only used to explain misses. `cases/` has an empty file for each test that passed.
+/// only used to explain misses. `cases/` has a file with the time for each test
+/// that passed.
 pub struct Local {
     root: PathBuf,
 }
@@ -81,21 +82,22 @@ impl Local {
         write_atomic(&self.last_path(name), &serde_json::to_vec(key)?)
     }
 
-    /// Whether a single test has passed with this key.
-    pub fn has_case(&self, key: &str) -> bool {
+    /// When a single test has passed with this key, in seconds since 1970.
+    pub fn case(&self, key: &str) -> Option<u64> {
         let path = self.root.join(CASES).join(key);
+        let created = fs::read_to_string(&path).ok()?.parse().ok()?;
         // Also marks it as recently used.
-        fs::File::options()
+        let _ = fs::File::options()
             .append(true)
             .open(&path)
-            .and_then(|file| file.set_modified(SystemTime::now()))
-            .is_ok()
+            .and_then(|file| file.set_modified(SystemTime::now()));
+        Some(created)
     }
 
     pub fn put_case(&self, key: &str) -> io::Result<()> {
         let dir = self.root.join(CASES);
         fs::create_dir_all(&dir)?;
-        fs::write(dir.join(key), "")
+        fs::write(dir.join(key), now().to_string())
     }
 
     pub fn remove_case(&self, key: &str) -> io::Result<()> {

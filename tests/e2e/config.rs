@@ -157,3 +157,22 @@ fn a_local_file_with_keys_must_not_be_tracked() {
     output.assert_ok(&[]);
     assert!(!output.stderr.contains(".gitignore"), "{}", output.stderr);
 }
+
+#[test]
+fn old_results_are_not_used() {
+    let workspace = workspace();
+    workspace.write("shared.txt", "1");
+    let include = "pub const A: &str = include_str!(\"../../shared.txt\");\n";
+    workspace.write("other/src/lib.rs", include);
+    let run = ["run", "check", "-p", "other"];
+    workspace.cachew(&run).assert_ok(&["1 ran"]);
+    workspace.write(".cachew.toml", "[cache]\nmax-age-days = 1\n");
+    workspace.cachew(&run).assert_ok(&["1 cached"]);
+    workspace.write(".cachew.toml", "[cache]\nmax-age-days = 0\n");
+    workspace
+        .cachew(&run)
+        .assert_ok(&["1 ran", "or it is too old"]);
+    workspace
+        .cachew_env(&run, &[("CACHEW_MAX_AGE_DAYS", "1")])
+        .assert_ok(&["1 cached"]);
+}

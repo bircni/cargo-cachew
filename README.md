@@ -120,6 +120,7 @@ test-cases = true                 # see below
 [cache]
 dir = "/var/cache/cachew"
 max-size-mb = 5000
+max-age-days = 30                 # default: no limit
 
 [s3]
 bucket = "my-cache"
@@ -148,6 +149,10 @@ package still has to be compiled.
 Results are stored in the user's cache directory, or in `CACHEW_CACHE_DIR`. After each run the
 least recently used ones are deleted above `CACHEW_MAX_SIZE_MB` (default 5000). Both can also be
 set in the configuration.
+
+With `max-age-days` or `CACHEW_MAX_AGE_DAYS`, tasks run again after that time even if nothing has
+changed. This limits how long a success can be wrong because of an input that nobody declared. It
+also applies to results from S3 and to single tests.
 
 ### GitHub Actions
 

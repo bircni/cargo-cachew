@@ -39,6 +39,8 @@ pub struct CacheConfig {
     /// Relative to the workspace root.
     pub dir: Option<String>,
     pub max_size_mb: Option<u64>,
+    /// Older results are not used.
+    pub max_age_days: Option<u64>,
 }
 
 /// Not `Debug`, so that keys cannot end up in a message.
@@ -153,6 +155,7 @@ impl Config {
         }
         config.cache.dir = local.cache.dir.or(config.cache.dir);
         config.cache.max_size_mb = local.cache.max_size_mb.or(config.cache.max_size_mb);
+        config.cache.max_age_days = local.cache.max_age_days.or(config.cache.max_age_days);
         config.s3 = S3Config {
             bucket: local.s3.bucket.or(config.s3.bucket),
             endpoint: local.s3.endpoint.or(config.s3.endpoint),

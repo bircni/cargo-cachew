@@ -14,7 +14,7 @@ use crate::{
     exec::{self, Log, Outcome, Stream},
     hook::{CaseSettings, Record, Session},
     included::Included,
-    key::{Key, KeyBuilder, unmatched_inputs},
+    key::{Key, KeyBuilder, SAME_INPUTS, unmatched_inputs},
     store::{Store, last_name, max_size_mb},
     summary::{Reason, State, Summary},
     task::{Group, Task},
@@ -213,6 +213,7 @@ impl Runner<'_> {
                 summary.not_cached(&label, "its inputs changed while it ran");
                 continue;
             };
+            let oldest = own.iter().filter_map(|record| record.cached).min();
             let log = match group {
                 Group::CargoTest => own.into_iter().flat_map(|record| record.log.0).collect(),
                 Group::Nextest => {
@@ -221,7 +222,8 @@ impl Runner<'_> {
                 }
             };
             let log = Log(log);
-            let entry = Entry::new(key.hash.clone(), duration, log, Vec::new());
+            let mut entry = Entry::new(key.hash.clone(), duration, log, Vec::new());
+            entry.created = oldest.unwrap_or(entry.created);
             self.save(task, package, &key, &entry);
         }
         Ok(())
@@ -254,6 +256,7 @@ impl Runner<'_> {
             cache_dir: self.store.local().root().to_owned(),
             std_libs: self.workspace.std_libs()?,
             reuse: !self.args.force && !self.args.verify,
+            max_age: self.store.max_age(),
         }))
     }
 
@@ -263,15 +266,17 @@ impl Runner<'_> {
         let mut attempts: BTreeMap<&str, bool> = BTreeMap::new();
         let mut counts: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
         for record in records {
+            // A skipped test keeps the time at which it really passed.
             if let Some(case) = &record.case {
                 *attempts.entry(case).or_insert(true) &= record.success;
                 let (cached, total) = counts.entry(&record.package).or_default();
-                *cached += usize::from(record.cached);
+                *cached += usize::from(record.cached.is_some());
                 *total += 1;
             }
         }
         let known: BTreeMap<_, _> = records
             .iter()
+            .filter(|record| record.cached.is_none())
             .filter_map(|record| Some((record.case.as_deref()?, record.package.as_str())))
             .collect();
         for (case, passed) in attempts {
@@ -513,7 +518,11 @@ impl Runner<'_> {
                 self.store
                     .shared_last(&self.workspace.project(), package, task)
             });
-        key.explain(last.as_ref())
+        let mut reason = key.explain(last.as_ref());
+        if reason.text == SAME_INPUTS && self.store.max_age().is_set() {
+            reason.text.push_str(", or it is too old");
+        }
+        reason
     }
 
     fn remember(&self, task: &Task, package: &Package, key: &Key) {

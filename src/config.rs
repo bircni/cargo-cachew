@@ -81,6 +81,17 @@ pub struct PackageConfig {
     pub no_cache: NoCache,
     /// With nextest, also remember single tests, by the compiled code that they can reach.
     pub test_cases: bool,
+    /// Extra inputs by task name.
+    pub tasks: BTreeMap<String, TaskInputs>,
+}
+
+/// Inputs that only count when a task runs for the package itself, and not for dependents.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TaskInputs {
+    /// Globs relative to the package.
+    pub inputs: Vec<String>,
+    pub env: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]

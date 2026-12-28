@@ -245,7 +245,8 @@ impl<'a> KeyBuilder<'a> {
         })
     }
 
-    pub fn key(&self, package: &Package, command: &[String]) -> anyhow::Result<Key> {
+    /// The key of a task for a package. `command` is what the task runs.
+    pub fn key(&self, package: &Package, task: &str, command: &[String]) -> anyhow::Result<Key> {
         let mut inputs = self.common.clone();
         inputs.insert("package".to_owned(), hash(package.name.as_str()));
         inputs.insert("command".to_owned(), hash(&command.join("\0")));
@@ -256,6 +257,14 @@ impl<'a> KeyBuilder<'a> {
                 inputs.extend(self.local_package(dependency)?);
             }
         }
+        let config = self.workspace.package_config(package);
+        if let Some(extra) = config.and_then(|config| config.tasks.get(task)) {
+            let dir = package.manifest_path.as_std_path().parent();
+            let dir = dir.context("manifest has no parent directory")?;
+            let name = self.workspace.label(package);
+            add_env(&mut inputs, extra.env.iter().map(String::as_str), &[]);
+            add_globs(&mut inputs, dir, &name, &extra.inputs)?;
+        }
         Ok(Key::new(inputs))
     }
 
@@ -265,10 +274,11 @@ impl<'a> KeyBuilder<'a> {
     pub fn group_key(
         &self,
         package: &Package,
+        task: &str,
         command: &[String],
         selection: &[&Package],
     ) -> anyhow::Result<Key> {
-        let mut inputs = self.key(package, command)?.inputs;
+        let mut inputs = self.key(package, task, command)?.inputs;
         for selected in selection {
             inputs.insert(format!("selected:{}", selected.name), String::new());
             for dependency in self.workspace.closure(selected)? {
@@ -462,6 +472,10 @@ pub fn unmatched_inputs(workspace: &Workspace) -> anyhow::Result<Vec<(String, St
             let dir = dir.context("manifest has no parent directory")?;
             let place = format!("packages.{}.inputs", package.name);
             places.push((place, dir, &config.inputs));
+            for (task, extra) in &config.tasks {
+                let place = format!("packages.{}.tasks.{task}.inputs", package.name);
+                places.push((place, dir, &extra.inputs));
+            }
         }
     }
     let mut unmatched = Vec::new();

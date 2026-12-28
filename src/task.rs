@@ -40,6 +40,15 @@ const REJECTED: &[&str] = &[
     "-C",
 ];
 
+/// The tasks that need no configuration.
+const BUILT_IN: &[&str] = &["test", "nextest", "clippy", "check", "build"];
+
+/// Whether there is a task with this name.
+pub fn exists(name: &str, config: &Config) -> bool {
+    let custom = config.tasks.get(name);
+    BUILT_IN.contains(&name) || custom.is_some_and(|task| task.command.is_some())
+}
+
 impl Task {
     pub fn resolve(name: &str, config: &Config, args: &[String]) -> anyhow::Result<Self> {
         let settings = config.tasks.get(name);

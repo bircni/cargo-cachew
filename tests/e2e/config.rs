@@ -34,6 +34,10 @@ fn mistakes_are_errors_and_do_not_show_values() {
             "[packages.missing]\n",
             "settings for `missing`, which is not a local package",
         ),
+        (
+            "[packages.core.tasks.tset]\ninputs = [\"a\"]\n",
+            "unknown task `tset` of `core`",
+        ),
         ("[s3]\naccess-key-id = \"hunter2\"\n", "needs both"),
         (
             "[s3]\n\nsecret-access-key = \"hunter2\n",

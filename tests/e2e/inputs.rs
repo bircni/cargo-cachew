@@ -314,3 +314,24 @@ fn a_dry_run_points_out_patterns_without_files() {
     output.assert_ok(&["3 ran"]);
     assert!(!output.stderr.contains("matches no"), "{}", output.stderr);
 }
+
+#[test]
+fn inputs_of_one_task_are_not_inherited() {
+    let workspace = workspace();
+    workspace.write("data/a.txt", "1");
+    let config = "[packages.core.tasks.test]\ninputs = [\"../data/*\"]\nenv = [\"MY_VAR\"]\n";
+    workspace.write(".cachew.toml", config);
+    let test = ["run", "test"];
+    let check = ["run", "check"];
+    workspace.cachew(&test).assert_ok(&["3 ran"]);
+    workspace.cachew(&check).assert_ok(&["3 ran"]);
+    workspace.write("data/a.txt", "2");
+    workspace.cachew(&check).assert_ok(&["3 cached"]);
+    workspace.cachew(&test).assert_ok(&[
+        "2 cached, 1 ran",
+        "run test core (changed: core:input:../data/a.txt)",
+    ]);
+    workspace
+        .cachew_env(&test, &[("MY_VAR", "1")])
+        .assert_ok(&["2 cached, 1 ran", "run test core (changed: env:MY_VAR"]);
+}

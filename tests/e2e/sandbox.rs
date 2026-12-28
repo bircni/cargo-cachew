@@ -87,3 +87,82 @@ fn the_sandbox_is_only_for_tests() {
     assert!(!output.success, "there is nothing to watch");
     output.assert_has(&["--sandbox only works with the tasks `test` and `nextest`"]);
 }
+
+/// Runs one test of `other` in the sandbox.
+fn watch(workspace: &Workspace, body: &str) -> Output {
+    let test = format!("#[test]\nfn works() {{ {body} }}\n");
+    workspace.write("other/src/lib.rs", &test);
+    workspace.cachew(&["run", "test", "-p", "other", "--sandbox"])
+}
+
+#[test]
+fn the_sandbox_finds_listed_folders() {
+    if !is_supported() {
+        return;
+    }
+    let workspace = workspace();
+    workspace.write("data/1.sql", "");
+    let body = "assert_eq!(std::fs::read_dir(\"../data\").unwrap().count(), 1);";
+    let output = watch(&workspace, body);
+    assert!(!output.success, "the folder is not declared");
+    output.assert_has(&["\"../data/*\", # lists this folder"]);
+    workspace.write(".cachew.toml", &suggestion(&output));
+    watch(&workspace, body).assert_ok(&["0 failed"]);
+    workspace.write("data/2.sql", "");
+    let output = workspace.cachew(&["run", "test", "-p", "other"]);
+    assert!(!output.success, "there is a new file");
+}
+
+#[test]
+fn the_sandbox_finds_files_that_are_read_and_written() {
+    if !is_supported() {
+        return;
+    }
+    let workspace = workspace();
+    workspace.write("data/db", "1");
+    workspace.write("data/golden", "1");
+    let output = watch(
+        &workspace,
+        "use std::{fs, io::Read}; let mut file = fs::File::options().read(true).write(true).create(true).open(\"../data/db\").unwrap(); file.read_to_string(&mut String::new()).unwrap(); let old = fs::read(\"../data/golden\").unwrap(); fs::write(\"../data/golden\", old).unwrap(); fs::write(\"../data/new\", \"\").unwrap(); fs::read(\"../data/new\").unwrap(); panic!();",
+    );
+    // It is one failure, also if the test fails for another reason.
+    output.assert_has(&["\"../data/db\",", "\"../data/golden\",", "1 ran, 1 failed"]);
+    assert!(!output.stderr.contains("data/new"), "{}", output.stderr);
+}
+
+#[test]
+fn the_sandbox_knows_what_is_in_the_key() {
+    if !is_supported() {
+        return;
+    }
+    let workspace = workspace();
+    workspace.write(".cargo/config.toml", "[net]\noffline = true\n");
+    workspace.write("real.txt", "1");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("../real.txt", workspace.path().join("other/link.txt")).unwrap();
+    let body = "for file in [\"link.txt\", \"../.cargo/config.toml\", \"../Cargo.toml\"] { std::fs::read(file).unwrap(); }";
+    watch(&workspace, body).assert_ok(&["1 ran, 0 failed"]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_sandbox_finds_missing_files_that_git_ignores() {
+    if !is_supported() {
+        return;
+    }
+    let workspace = workspace();
+    crate::support::git(workspace.path(), &["init", "-q"]);
+    workspace.write(".gitignore", "target\n.env\n");
+    let body = "assert!(std::fs::read(\".env\").is_err()); let _ = std::fs::read(\"not-ignored\");";
+    let output = watch(&workspace, body);
+    assert!(!output.success, "a new file would not be noticed");
+    output.assert_has(&["\".env\", # does not exist"]);
+    assert!(!output.stderr.contains("not-ignored"), "{}", output.stderr);
+    workspace.write(".cachew.toml", &suggestion(&output));
+    watch(&workspace, body).assert_ok(&["0 failed"]);
+    workspace.write("other/.env", "");
+    assert!(
+        !workspace.cachew(&["run", "test", "-p", "other"]).success,
+        "the file exists now"
+    );
+}

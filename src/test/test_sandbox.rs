@@ -7,7 +7,7 @@ fn read(traces: &[&str]) -> Access {
     for text in traces {
         trace.read(text, Path::new("/w/start"));
     }
-    trace.finish()
+    trace.access
 }
 
 fn paths(paths: &[&str]) -> Vec<PathBuf> {
@@ -46,15 +46,23 @@ fn files_that_a_test_makes_itself_do_not_count() {
     let access = read(&[
         r#"openat(AT_FDCWD</w>, "out", O_RDONLY) = -1 ENOENT (No such file or directory)
 openat(AT_FDCWD</w>, "dir/a", O_RDONLY) = 3</w/dir/a>
-openat(AT_FDCWD</w>, "new", O_RDONLY) = 3</w/new>
-openat(AT_FDCWD</w>, "other", O_RDONLY) = 3</w/other>
+openat(AT_FDCWD</w>, "database", O_RDWR|O_CREAT|O_CLOEXEC, 0666) = 3</w/database>
+openat(AT_FDCWD</w>, "golden", O_RDONLY) = 3</w/golden>
+openat(AT_FDCWD</w>, "golden", O_WRONLY|O_CREAT|O_TRUNC, 0666) = 3</w/golden>
+openat(AT_FDCWD</w>, "report", O_WRONLY|O_CREAT|O_TRUNC, 0666) = 3</w/report>
+openat(AT_FDCWD</w>, "report", O_RDONLY) = 3</w/report>
 "#,
         r#"openat(AT_FDCWD</w>, "out", O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC, 0666) = 3</w/out>
 mkdirat(AT_FDCWD</w>, "dir", 0777)     = 0
-renameat2(AT_FDCWD</w>, "old", AT_FDCWD</w>, "new", 0) = 0
 mkdir("/w", 0777) = -1 EEXIST (File exists)
+openat(AT_FDCWD</w>, "list", O_RDONLY|O_DIRECTORY) = 3</w/list>
 "#,
     ]);
-    assert_eq!(Vec::from_iter(access.used), paths(&["/w/other"]));
+    assert_eq!(Vec::from_iter(access.listed.clone()), paths(&["/w/list"]));
+    // Only what was there before the test can have an effect on it.
+    let existing = paths(&["/w/database", "/w/golden", "/w/report"]);
+    let access = access.settle(&existing.into_iter().collect());
+    let used = paths(&["/w/database", "/w/golden"]);
+    assert_eq!(Vec::from_iter(access.used), used);
     assert_eq!(access.missing.len(), 0, "{:?}", access.missing);
 }

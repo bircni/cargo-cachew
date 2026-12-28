@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     config::{FILE, LOCAL_FILE},
-    included::normalize,
+    included::{literal_includes, normalize, relative_path},
     store::Local,
     summary::Reason,
     workspace::{Workspace, cargo_config_files},
@@ -24,8 +24,12 @@ const SCHEMA: &str = "2";
 /// The reason for a miss although nothing changed.
 pub const SAME_INPUTS: &str = "same inputs, but no usable result is cached";
 
-/// Starts the labels of files that only the compiler knew about. Package names have no spaces.
+/// Starts the labels of files outside of a package that its source code names in macros such as
+/// `include_str!`. Package names have no spaces.
 const INCLUDED: &str = "included file:";
+
+/// Starts the labels of files that only the compiler knew about.
+const COMPILED: &str = "compiled file:";
 
 /// Files outside a package that change how it is built, linted or tested.
 const ROOT_FILES: &[&str] = &[
@@ -112,6 +116,10 @@ impl Key {
     /// files, such as those in `tests/ui`, may be read by tests.
     pub fn without_compiled_sources(&self) -> String {
         let is_compiled = |label: &str| {
+            // What a test can reach of them is part of its own hash.
+            if label.starts_with(INCLUDED) {
+                return true;
+            }
             let Some((_, path)) = label.split_once(':') else {
                 return false;
             };
@@ -133,41 +141,71 @@ impl Key {
         self.inputs.contains_key(label)
     }
 
-    /// The key as it is known before a build, without included files.
+    /// Whether an included file, relative to the workspace root, is in the key.
+    pub fn includes(&self, file: &str) -> bool {
+        self.has(&format!("{INCLUDED}{file}")) || self.has(&format!("{COMPILED}{file}"))
+    }
+
+    /// The key as it is known before a build, without the files that only the compiler knew about.
     pub fn base(&self) -> Self {
         let mut inputs = self.inputs.clone();
-        inputs.retain(|label, _| !label.starts_with(INCLUDED));
+        inputs.retain(|label, _| !label.starts_with(COMPILED));
         Self::new(inputs)
     }
 
-    pub fn included(&self) -> BTreeSet<String> {
+    /// The files that only the compiler knew about.
+    pub fn compiled(&self) -> BTreeSet<String> {
         self.inputs
             .keys()
-            .filter_map(|label| label.strip_prefix(INCLUDED))
+            .filter_map(|label| label.strip_prefix(COMPILED))
             .map(str::to_owned)
             .collect()
     }
 
-    /// Adds the current content of included files, relative to the workspace root.
-    pub fn with_included(&self, root: &Path, files: &BTreeSet<String>) -> anyhow::Result<Self> {
+    /// Adds the current content of such files, relative to the workspace root.
+    pub fn with_compiled(&self, root: &Path, files: &BTreeSet<String>) -> anyhow::Result<Self> {
         let mut inputs = self.inputs.clone();
         for file in files {
-            let label = format!("{INCLUDED}{file}");
+            let label = format!("{COMPILED}{file}");
             add_file(&mut inputs, label.clone(), &root.join(file))?;
             inputs.entry(label).or_insert_with(|| "missing".to_owned());
         }
         Ok(Self::new(inputs))
     }
 
-    /// All files in the key, given the folders of the local packages in it by label.
+    /// Takes out the included files that did not exist for `before`, and returns them as well.
+    pub fn without_new_includes(&self, before: &Self) -> (Self, BTreeSet<String>) {
+        let mut inputs = self.inputs.clone();
+        let mut new = BTreeSet::new();
+        inputs.retain(|label, _| match label.strip_prefix(INCLUDED) {
+            Some(file) if !before.has(label) => {
+                new.insert(file.to_owned());
+                false
+            }
+            _ => true,
+        });
+        (Self::new(inputs), new)
+    }
+
+    /// All files in the key, given the folders of the local packages by label.
     pub fn files(&self, root: &Path, folders: &BTreeMap<String, &Path>) -> BTreeSet<PathBuf> {
         self.inputs
             .keys()
             .filter_map(|label| {
-                if let Some(file) = label.strip_prefix(INCLUDED) {
+                let included = label.strip_prefix(INCLUDED);
+                if let Some(file) = included.or_else(|| label.strip_prefix(COMPILED)) {
                     return Some(root.join(file));
                 }
                 let (owner, file) = label.split_once(':')?;
+                if owner == "manifest" {
+                    return Some(folders.get(file)?.join("Cargo.toml"));
+                }
+                if owner == "cargo-config" {
+                    let files = cargo_config_files(root);
+                    return files
+                        .into_iter()
+                        .find_map(|(name, path)| (name == *label).then_some(path));
+                }
                 let dir = match owner {
                     "workspace" => root,
                     _ => folders.get(owner)?,
@@ -204,8 +242,8 @@ impl Key {
             .filter_map(
                 |label| match (previous.inputs.get(label), self.inputs.get(label)) {
                     (None, _) => Some(format!("{label} (new)")),
-                    // Which files are included is only known after a build.
-                    (_, None) if label.starts_with(INCLUDED) => None,
+                    // They are only known after a build.
+                    (_, None) if label.starts_with(COMPILED) => None,
                     (_, None) => Some(format!("{label} (removed)")),
                     (old, new) => (old != new).then(|| label.clone()),
                 },
@@ -260,7 +298,13 @@ impl<'a> KeyBuilder<'a> {
             workspace.config.env.iter().map(String::as_str),
             &[],
         );
-        add_globs(&mut common, root, "workspace", &workspace.config.inputs)?;
+        add_globs(
+            &mut common,
+            workspace,
+            root,
+            "workspace",
+            &workspace.config.inputs,
+        )?;
         Ok(Self {
             workspace,
             common,
@@ -286,7 +330,7 @@ impl<'a> KeyBuilder<'a> {
             let dir = dir.context("manifest has no parent directory")?;
             let name = self.workspace.label(package);
             add_env(&mut inputs, extra.env.iter().map(String::as_str), &[]);
-            add_globs(&mut inputs, dir, &name, &extra.inputs)?;
+            add_globs(&mut inputs, self.workspace, dir, &name, &extra.inputs)?;
         }
         Ok(Key::new(inputs))
     }
@@ -339,6 +383,7 @@ impl<'a> KeyBuilder<'a> {
         {
             add_file(&mut inputs, format!("{name}:{}", relative(file, dir)), file)?;
         }
+        self.add_includes(name, dir, &mut inputs)?;
         if !dir.starts_with(self.workspace.root()) {
             // It may inherit settings from another workspace.
             for (depth, parent) in dir.ancestors().enumerate().skip(1) {
@@ -348,12 +393,40 @@ impl<'a> KeyBuilder<'a> {
         }
         if let Some(config) = self.workspace.package_config(package) {
             add_env(&mut inputs, config.env.iter().map(String::as_str), &[]);
-            add_globs(&mut inputs, dir, name, &config.inputs)?;
+            add_globs(&mut inputs, self.workspace, dir, name, &config.inputs)?;
         }
         self.packages
             .borrow_mut()
             .insert(package.id.clone(), inputs.clone());
         Ok(inputs)
+    }
+
+    /// Adds the files outside of a package, or ignored by git, that its source code includes.
+    fn add_includes(
+        &self,
+        name: &str,
+        dir: &Path,
+        inputs: &mut BTreeMap<String, String>,
+    ) -> anyhow::Result<()> {
+        let sources: Vec<_> = inputs
+            .keys()
+            .filter_map(|label| Some(dir.join(label.strip_prefix(name)?.strip_prefix(':')?)))
+            .filter(|path| path.extension().is_some_and(|extension| extension == "rs"))
+            .collect();
+        for source in sources {
+            let bytes = fs::read(&source)
+                .with_context(|| format!("failed to read {}", source.display()))?;
+            for path in literal_includes(&String::from_utf8_lossy(&bytes)) {
+                let file = normalize(&source.parent().unwrap_or(dir).join(path));
+                let is_own = file.starts_with(dir)
+                    && inputs.contains_key(&format!("{name}:{}", relative(&file, dir)));
+                if !is_own && file.is_file() {
+                    let label = relative_path(&file, self.workspace.root());
+                    add_file(inputs, format!("{INCLUDED}{label}"), &file)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn package_files(
@@ -451,34 +524,37 @@ fn add_env<'p>(
 
 fn add_globs(
     inputs: &mut BTreeMap<String, String>,
+    workspace: &Workspace,
     base: &Path,
     owner: &str,
     patterns: &[String],
 ) -> anyhow::Result<()> {
+    let git = workspace.root().join(".git");
+    let is_skipped = |dir: &Path| {
+        let dir = normalize(dir);
+        [workspace.target_dir(), workspace.build_dir(), &git]
+            .iter()
+            .any(|skipped| dir.starts_with(skipped))
+    };
     for pattern in patterns {
-        for path in input_files(base, owner, pattern)? {
-            add_file(
-                inputs,
-                format!("{owner}:input:{}", relative(&path, base)),
-                &path,
-            )?;
+        for path in matches(base, owner, pattern)? {
+            let label = format!("{owner}:input:{}", relative(&path, base));
+            if path.is_file() {
+                add_file(inputs, label, &path)?;
+            } else if path.is_dir() && !is_skipped(&path) {
+                // Something that lists the parent folder sees this one, but not what is in it.
+                inputs.insert(format!("{label}/"), String::new());
+            }
         }
     }
     Ok(())
 }
 
-fn input_files(base: &Path, owner: &str, pattern: &str) -> anyhow::Result<Vec<PathBuf>> {
+fn matches(base: &Path, owner: &str, pattern: &str) -> anyhow::Result<Vec<PathBuf>> {
     let escaped = glob::Pattern::escape(&base.to_string_lossy());
-    let mut files = Vec::new();
-    for path in glob::glob(&format!("{escaped}/{pattern}"))
-        .with_context(|| format!("invalid input pattern `{pattern}` of {owner}"))?
-    {
-        let path = path?;
-        if path.is_file() {
-            files.push(path);
-        }
-    }
-    Ok(files)
+    let paths = glob::glob(&format!("{escaped}/{pattern}"))
+        .with_context(|| format!("invalid input pattern `{pattern}` of {owner}"))?;
+    Ok(paths.collect::<Result<_, _>>()?)
 }
 
 /// One list of `inputs` in the configuration.
@@ -531,7 +607,10 @@ pub fn unmatched_inputs(workspace: &Workspace) -> anyhow::Result<Vec<(String, St
     let mut unmatched = Vec::new();
     for list in configured_inputs(workspace)? {
         for pattern in list.patterns {
-            if input_files(list.dir, &list.place, pattern)?.is_empty() {
+            let paths = matches(list.dir, &list.place, pattern)?;
+            // Naming a folder does not add the files in it.
+            let is_folder = !pattern.contains(['*', '?', '[']);
+            if !paths.iter().any(|path| path.is_file() || !is_folder) {
                 unmatched.push((list.place.clone(), pattern.clone()));
             }
         }

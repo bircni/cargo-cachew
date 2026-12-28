@@ -25,7 +25,7 @@ s_included(){ cachew run test; ok "0 cached, $N ran, 0 failed"; cachew run test;
   sed -i.bak 's/, 2)/, 3)/' docs/guide.md; rm docs/guide.md.bak; cachew run test; bad "run test guide (${I}docs/guide.md)"; }
 s_dependent_only(){ for t in check clippy build nextest; do echo logo > shared/logo.bin
     cachew run $t -p cli; ok "1 ran"; cachew run $t -p cli; ok "1 cached"
-    echo "$t" > shared/logo.bin; cachew run $t -p cli; ok "1 ran" "${I}shared/logo.bin"; done; }
+    echo "$t" > shared/logo.bin; cachew run $t -p cli; ok "1 ran" "changed: compiled file:shared/logo.bin"; done; }
 s_profiles(){ T=$(rustc -vV | sed -n 's/^host: //p')
   cachew run test -p api -- --release --target "$T"; ok "1 ran"; cachew run test -p api -- --release --target "$T"; ok "1 cached"
   echo '{}' > shared/catalog.json; cachew run test -p api -- --release --target "$T"; ok "1 ran" "${I}shared/catalog.json"; }

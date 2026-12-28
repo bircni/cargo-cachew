@@ -34,7 +34,7 @@ pub struct Report {
 
 impl Report {
     /// Finds out whether nextest writes a report when it is started with these arguments.
-    pub fn find(root: &Path, target_dir: &Path, args: &[String]) -> Option<Self> {
+    pub fn find(root: &Path, args: &[String]) -> Option<Self> {
         let file = flag_value(args, "--config-file", None).unwrap_or(".config/nextest.toml");
         let config = fs::read_to_string(root.join(file)).ok()?;
         let config: toml::Table = config.parse().ok()?;
@@ -46,7 +46,8 @@ impl Report {
         let store = config
             .get("store")
             .and_then(|store| store.get("dir")?.as_str())
-            .map_or_else(|| target_dir.join("nextest"), |dir| root.join(dir));
+            // Not the target directory of Cargo, even if that is another one.
+            .map_or_else(|| root.join("target/nextest"), |dir| root.join(dir));
         Some(Self {
             path: store.join(&profile).join(path),
             name: junit_setting(&config, &profile, "report-name")
@@ -61,7 +62,12 @@ impl Report {
     }
 
     /// Reads what nextest wrote since `start`, and returns the suites of each package.
-    pub fn collect(&mut self, start: SystemTime, success: bool) -> BTreeMap<String, String> {
+    /// Returns nothing if there is no new report.
+    pub fn collect(
+        &mut self,
+        start: SystemTime,
+        success: bool,
+    ) -> Option<BTreeMap<String, String>> {
         self.runs += 1;
         let is_new = fs::metadata(&self.path)
             .and_then(|file| file.modified())
@@ -70,9 +76,8 @@ impl Report {
             .then(|| fs::read_to_string(&self.path).ok())
             .flatten();
         let Some((root, suites)) = text.as_deref().and_then(split) else {
-            // Without any tests, there may be no report.
             self.failed |= !success;
-            return BTreeMap::new();
+            return None;
         };
         self.root = Some(root.to_owned());
         let mut packages: BTreeMap<String, String> = BTreeMap::new();
@@ -86,7 +91,7 @@ impl Report {
                 .push_str(suite);
             self.suites.push(suite.to_owned());
         }
-        packages
+        Some(packages)
     }
 
     /// Adds the suites of a cached package.

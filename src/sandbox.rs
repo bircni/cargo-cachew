@@ -30,16 +30,47 @@ pub struct Sandbox {
     root: PathBuf,
     /// Folders with build outputs.
     outputs: Vec<PathBuf>,
-    /// The files whose access times are checked.
+    /// All files and folders before the tests start. The hooks need them for the access times.
+    #[cfg_attr(not(target_os = "macos"), serde(skip))]
     files: Vec<PathBuf>,
+    #[cfg_attr(not(target_os = "macos"), serde(skip))]
+    folders: Vec<PathBuf>,
 }
 
 /// The files of the workspace that a test used.
-#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Access {
     pub used: BTreeSet<PathBuf>,
     /// These did not exist, so the test may do something else when they do.
     pub missing: BTreeSet<PathBuf>,
+    /// Folders whose content it listed.
+    pub listed: BTreeSet<PathBuf>,
+    /// Files and folders that it created or opened for that. Some may have existed before.
+    pub written: BTreeSet<PathBuf>,
+}
+
+impl Access {
+    pub fn add(&mut self, other: Self) {
+        self.used.extend(other.used);
+        self.missing.extend(other.missing);
+        self.listed.extend(other.listed);
+        self.written.extend(other.written);
+    }
+
+    /// Leaves out what the test made itself, given the files that existed before it started.
+    pub fn settle(mut self, existing: &BTreeSet<PathBuf>) -> Self {
+        let written = std::mem::take(&mut self.written);
+        let is_own = |path: &PathBuf| path.ancestors().any(|dir| written.contains(dir));
+        self.used
+            .retain(|file| existing.contains(file) || (file.is_file() && !is_own(file)));
+        self.missing.retain(|file| !file.exists() && !is_own(file));
+        self.listed.retain(|dir| dir.is_dir() && !is_own(dir));
+        self
+    }
+
+    pub const fn is_empty(&self) -> bool {
+        self.used.is_empty() && self.missing.is_empty() && self.listed.is_empty()
+    }
 }
 
 impl Sandbox {
@@ -55,9 +86,31 @@ impl Sandbox {
                 workspace.build_dir().to_owned(),
             ],
             files: Vec::new(),
+            folders: vec![workspace.root().to_owned()],
         };
-        sandbox.prepare(task)?;
+        Self::check(task)?;
+        let mut next = 0;
+        while let Some(dir) = sandbox.folders.get(next) {
+            next += 1;
+            // A folder that cannot be read has nothing to report.
+            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                let Ok(kind) = entry.file_type() else {
+                    continue;
+                };
+                if kind.is_dir() && sandbox.is_relevant(&path) {
+                    sandbox.folders.push(path);
+                } else if kind.is_file() && sandbox.is_relevant(&path) {
+                    sandbox.files.push(path);
+                }
+            }
+        }
         Ok(sandbox)
+    }
+
+    /// The files before the tests start.
+    pub fn existing(&self) -> BTreeSet<PathBuf> {
+        self.files.iter().cloned().collect()
     }
 
     /// Whether a file can be reported at all.
@@ -82,12 +135,7 @@ impl Sandbox {
 
 #[cfg(target_os = "linux")]
 impl Sandbox {
-    #[expect(
-        clippy::unused_self,
-        clippy::needless_pass_by_ref_mut,
-        reason = "as on macOS"
-    )]
-    fn prepare(&mut self, _: &Task) -> anyhow::Result<()> {
+    fn check(_: &Task) -> anyhow::Result<()> {
         let version = Command::new("strace").arg("-V").output();
         ensure!(
             version.is_ok_and(|output| output.status.success()),
@@ -126,37 +174,22 @@ impl Sandbox {
             let text = std::fs::read(file?.path())?;
             trace.read(&String::from_utf8_lossy(&text), &cwd);
         }
-        let mut access = trace.finish();
-        access
-            .used
-            .retain(|file| self.is_relevant(file) && file.is_file());
-        access
-            .missing
-            .retain(|file| self.is_relevant(file) && !file.exists());
+        let mut access = trace.access;
+        for paths in [&mut access.used, &mut access.missing, &mut access.listed] {
+            paths.retain(|path| self.is_relevant(path));
+        }
         Ok((result, access))
     }
 }
 
 #[cfg(target_os = "macos")]
 impl Sandbox {
-    fn prepare(&mut self, task: &Task) -> anyhow::Result<()> {
+    fn check(task: &Task) -> anyhow::Result<()> {
         ensure!(
             task.group == Some(crate::task::Group::CargoTest),
             "on macOS, --sandbox only works with the task `test`, because nextest runs several \
              tests at the same time"
         );
-        let mut dirs = vec![self.root.clone()];
-        while let Some(dir) = dirs.pop() {
-            for entry in std::fs::read_dir(dir)? {
-                let entry = entry?;
-                let (path, kind) = (entry.path(), entry.file_type()?);
-                if kind.is_dir() && !self.outputs.contains(&path) {
-                    dirs.push(path);
-                } else if kind.is_file() && self.is_relevant(&path) {
-                    self.files.push(path);
-                }
-            }
-        }
         Ok(())
     }
 
@@ -177,31 +210,32 @@ impl Sandbox {
         let accessed = |file: &Path| fs::metadata(file).and_then(|file| file.accessed()).ok();
         // This has to be done for all files before the test starts.
         let mut watched = Vec::new();
-        for path in &self.files {
+        for path in self.files.iter().chain(&self.folders) {
             let is_set = File::open(path).is_ok_and(|file| file.set_times(times).is_ok());
             if is_set && accessed(path) == Some(old) {
                 watched.push(path);
             }
         }
         let result = run(command)?;
-        let used = watched
-            .into_iter()
-            .filter(|file| accessed(file).is_some_and(|time| time != old))
-            .cloned()
-            .collect();
-        let missing = BTreeSet::new();
-        Ok((result, Access { used, missing }))
+        let mut access = Access::default();
+        for path in watched {
+            if accessed(path).is_some_and(|time| time != old) {
+                let is_folder = path.is_dir();
+                let list = if is_folder {
+                    &mut access.listed
+                } else {
+                    &mut access.used
+                };
+                list.insert(path.clone());
+            }
+        }
+        Ok((result, access))
     }
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 impl Sandbox {
-    #[expect(
-        clippy::unused_self,
-        clippy::needless_pass_by_ref_mut,
-        reason = "as on macOS"
-    )]
-    fn prepare(&mut self, _: &Task) -> anyhow::Result<()> {
+    fn check(_: &Task) -> anyhow::Result<()> {
         anyhow::bail!("--sandbox only works on Linux and macOS")
     }
 
@@ -219,9 +253,7 @@ impl Sandbox {
 #[cfg(any(target_os = "linux", test))]
 #[derive(Default)]
 pub struct Trace {
-    access: Access,
-    /// Files and folders that the test made itself.
-    written: BTreeSet<PathBuf>,
+    pub access: Access,
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -229,6 +261,8 @@ impl Trace {
     /// Adds the calls of one thread, which starts in the folder `cwd`.
     pub fn read(&mut self, trace: &str, cwd: &Path) {
         let mut cwd = cwd.to_owned();
+        // What this thread has written from scratch says nothing about the state before.
+        let mut own = BTreeSet::new();
         for line in trace.lines() {
             let Some((name, rest)) = line.split_once('(') else {
                 continue;
@@ -237,23 +271,37 @@ impl Trace {
                 continue;
             };
             let paths = paths(args, &mut cwd);
-            let Some(first) = paths.first() else { continue };
+            let (Some(first), Some(last)) = (paths.first(), paths.last()) else {
+                continue;
+            };
             let failed = result.starts_with('-');
+            let has = |flag| args.contains(flag);
+            let is_open = matches!(name, "open" | "openat" | "openat2");
             match name {
                 "chdir" if !failed => cwd.clone_from(first),
-                "open" | "openat" | "openat2" | "creat" if args.contains("O_CREAT") => {
-                    self.written.insert(first.clone());
-                }
                 "creat" | "mkdir" | "mkdirat" | "mknod" | "mknodat" | "rename" | "renameat"
                 | "renameat2" | "link" | "linkat" | "symlink" | "symlinkat"
                     if !failed =>
                 {
-                    self.written.extend(paths.last().cloned());
+                    self.access.written.insert(last.clone());
+                    own.insert(last.clone());
+                }
+                _ if is_open && has("O_CREAT") => {
+                    if !failed && (has("O_TRUNC") || has("O_EXCL")) {
+                        own.insert(first.clone());
+                    } else if !failed && !own.contains(first) {
+                        // It may have existed.
+                        self.access.used.insert(first.clone());
+                    }
+                    self.access.written.insert(first.clone());
+                }
+                _ if is_open && has("O_DIRECTORY") && !failed => {
+                    self.access.listed.insert(first.clone());
                 }
                 "open" | "openat" | "openat2" | "stat" | "stat64" | "lstat" | "lstat64"
                 | "newfstatat" | "fstatat64" | "statx" | "access" | "faccessat" | "faccessat2"
                 | "execve" | "execveat" => {
-                    if !failed {
+                    if !failed && !own.contains(first) {
                         self.access.used.insert(first.clone());
                     } else if result.contains(" ENOENT ") {
                         self.access.missing.insert(first.clone());
@@ -262,17 +310,6 @@ impl Trace {
                 _ => {}
             }
         }
-    }
-
-    pub fn finish(self) -> Access {
-        let Self {
-            mut access,
-            written,
-        } = self;
-        let is_foreign = |file: &PathBuf| !file.ancestors().any(|dir| written.contains(dir));
-        access.used.retain(is_foreign);
-        access.missing.retain(is_foreign);
-        access
     }
 }
 
@@ -361,27 +398,46 @@ pub fn undeclared(
     workspace: &Workspace,
 ) -> anyhow::Result<Access> {
     let mut folders = BTreeMap::new();
-    for dependency in workspace.closure(package)? {
-        if dependency.source.is_none() {
-            let dir = dependency.manifest_path.as_std_path().parent();
+    for package in &workspace.metadata.packages {
+        if package.source.is_none() {
+            let dir = package.manifest_path.as_std_path().parent();
             let dir = dir.context("manifest has no parent directory")?;
-            folders.insert(workspace.label(dependency), dir);
+            folders.insert(workspace.label(package), dir);
         }
     }
-    let known = key.files(workspace.root(), &folders);
+    let mut known = key.files(workspace.root(), &folders);
+    // Files can be in the key under the name of a link to them.
+    let targets: Vec<_> = known
+        .iter()
+        .filter_map(|file| file.canonicalize().ok())
+        .collect();
+    known.extend(targets);
     access.used.retain(|file| !known.contains(file));
+
+    let mut own: Vec<&Path> = Vec::new();
+    for dependency in workspace.closure(package)? {
+        own.extend(folders.get(&workspace.label(dependency)));
+    }
+    let is_own = |path: &Path| own.iter().any(|dir| path.starts_with(dir));
     let declared = declared_inputs(workspace, package, task)?;
     let options = glob::MatchOptions {
         require_literal_separator: true,
         ..glob::MatchOptions::default()
     };
-    // A new file in one of the packages changes the key anyway.
-    access.missing.retain(|file| {
-        !folders.values().any(|dir| file.starts_with(dir))
-            && !declared
-                .iter()
-                .any(|pattern| pattern.matches_path_with(file, options))
-    });
+    let is_declared = |path: &Path| {
+        declared
+            .iter()
+            .any(|pattern| pattern.matches_path_with(path, options))
+    };
+    // A new file in one of the packages changes the key anyway, unless git ignores it.
+    let ignored = workspace.ignored(&access.missing);
+    access
+        .missing
+        .retain(|file| (!is_own(file) || ignored.contains(file)) && !is_declared(file));
+    // With `folder/*`, any new file counts, whatever its name is.
+    access
+        .listed
+        .retain(|dir| !is_own(dir) && !is_declared(&dir.join("any new file")));
     Ok(access)
 }
 
@@ -390,16 +446,24 @@ pub fn suggestion(access: &Access, task: &str, package: &Package) -> String {
     let dir = package.manifest_path.as_std_path().parent();
     let dir = dir.unwrap_or_else(|| Path::new(""));
     let mut lines = Vec::new();
+    let all = |folder: &Path| match pattern(folder, dir) {
+        folder if folder.is_empty() => quote("*"),
+        folder => quote(&format!("{folder}/*")),
+    };
+    for folder in &access.listed {
+        lines.push(format!("{}, # lists this folder", all(folder)));
+    }
     for (files, note) in [(&access.used, ""), (&access.missing, " # does not exist")] {
         let mut folders: BTreeMap<_, Vec<_>> = BTreeMap::new();
         for file in files {
-            folders.entry(file.parent()).or_default().push(file);
+            let folder = file.parent().unwrap_or(file);
+            if !access.listed.contains(folder) {
+                folders.entry(folder).or_default().push(file);
+            }
         }
         for (folder, files) in folders {
-            if let Some(folder) = folder.filter(|_| files.len() > MAX_FILES) {
-                let folder = pattern(folder, dir);
-                let all = quote(&format!("{folder}/*"));
-                lines.push(format!("{all}, # {} files", files.len()));
+            if files.len() > MAX_FILES {
+                lines.push(format!("{}, # {} files", all(folder), files.len()));
             } else {
                 lines.extend(
                     files

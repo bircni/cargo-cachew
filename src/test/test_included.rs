@@ -1,4 +1,6 @@
-use crate::included::sources;
+use std::path::Path;
+
+use crate::included::{literal_includes, relative_path, sources};
 
 #[test]
 fn reads_the_sources_in_dep_info() {
@@ -7,4 +9,30 @@ fn reads_the_sources_in_dep_info() {
         sources(text),
         ["src/lib.rs", "src/../../a b.json", "C:\\x\\y.rs"]
     );
+}
+
+#[test]
+fn finds_macros_with_literal_paths() {
+    let source = r##"
+        #![doc = include_str!("../README.md")]
+        #[doc = include_str!(
+            r"a b.md"
+        )]
+        const A: &[u8] = include_bytes![r#"c"#];
+        include!("d\\e.rs");
+        include!(concat!(env!("OUT_DIR"), "/gen.rs"));
+        include_str!(name);
+    "##;
+    assert_eq!(
+        literal_includes(source),
+        ["../README.md", "a b.md", "c", r"d\e.rs"]
+    );
+}
+
+#[test]
+fn paths_are_relative_to_the_checkout() {
+    let relative = |file, base| relative_path(Path::new(file), Path::new(base));
+    assert_eq!(relative("/x/ws/a/b", "/x/ws"), "a/b");
+    assert_eq!(relative("/x/shared.json", "/x/ws"), "../shared.json");
+    assert_eq!(relative("/x/y/a", "/x/ws/deep"), "../../y/a");
 }

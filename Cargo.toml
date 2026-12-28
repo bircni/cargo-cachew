@@ -2,7 +2,7 @@
 name = "cargo-cachew"
 description = "A task cache for Cargo workspaces: skip tests, lints and builds whose inputs did not change"
 repository = "https://github.com/bircni/cargo-cachew"
-version = "0.1.0"
+version = "0.2.0"
 authors = ["bircni"]
 edition = "2024"
 license = "MIT"

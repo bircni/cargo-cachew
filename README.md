@@ -169,8 +169,8 @@ test can reach. If those stayed the same, the test is skipped. This helps with s
 package still has to be compiled.
 
 - On macOS it needs debug info, and on Linux incremental compilation. Cargo turns both on by default
-  for tests, but many CI setups turn off incremental compilation. Elsewhere, and with
-  optimization, all tests of the package run.
+  for tests, except for incremental compilation if `CI` is set; `CARGO_INCREMENTAL=1` turns it on
+  there. Elsewhere, and with optimization, all tests of the package run.
 - Tests that can start other programs always run.
 - Any other change, for example to a fixture, `Cargo.toml` or a variable, runs all tests again.
 - **Do not use it for tests that read the source code of their own package**, because cachew does

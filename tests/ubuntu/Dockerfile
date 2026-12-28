@@ -1,6 +1,6 @@
 # Ubuntu with the tools for `test.sh`. Rust 1.90 still has the old layout of the target directory.
 FROM ubuntu:24.04
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl gcc g++ make git libc6-dev strace && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl gcc g++ make git libc6-dev python3 strace && rm -rf /var/lib/apt/lists/*
 RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal -c clippy --default-toolchain 1.101.0
 ENV PATH=/root/.cargo/bin:$PATH
 RUN rustup toolchain install 1.90.0 --profile minimal

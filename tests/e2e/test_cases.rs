@@ -107,6 +107,10 @@ fn other_inputs_and_flags_run_all_tests_again() {
     workspace
         .cachew(&run)
         .assert_ok(&["1 ran", "skipped 8 of 8 tests"]);
+    // Single tests get too old as well.
+    workspace
+        .cachew_env(&run, &[("CACHEW_MAX_AGE_DAYS", "0")])
+        .assert_ok(&["1 ran", "skipped 0 of 8 tests"]);
 
     workspace.write("app/fixture.txt", "1");
     workspace

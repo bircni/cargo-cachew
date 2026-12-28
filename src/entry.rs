@@ -10,13 +10,18 @@ use anyhow::{Context as _, ensure};
 use cargo_metadata::{Message, TargetKind};
 use serde::{Deserialize, Serialize};
 
-use crate::exec::{Log, Stream};
+use crate::{
+    exec::{Log, Stream},
+    store::now,
+};
 
 /// A successful task run, stored as a zstd-compressed tar archive.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Entry {
     pub key: String,
     pub duration_ms: u64,
+    /// When the task ran, in seconds since 1970.
+    pub created: u64,
     pub log: Log,
     pub files: Vec<Artifact>,
     /// If there are any, this is not a result. It only says that these files, which are not known
@@ -36,6 +41,7 @@ pub struct Artifact {
 struct Header {
     key: String,
     duration_ms: u64,
+    created: u64,
     log: Vec<(Stream, usize)>,
     files: Vec<(String, bool)>,
     included: BTreeSet<String>,
@@ -46,6 +52,7 @@ impl Entry {
         Self {
             key,
             duration_ms: u64::try_from(duration.as_millis()).unwrap_or(u64::MAX),
+            created: now(),
             log,
             files,
             included: BTreeSet::new(),
@@ -65,6 +72,7 @@ impl Entry {
         let header = Header {
             key: self.key.clone(),
             duration_ms: self.duration_ms,
+            created: self.created,
             log: self
                 .log
                 .0
@@ -131,6 +139,7 @@ impl Entry {
         Ok(Self {
             key: header.key,
             duration_ms: header.duration_ms,
+            created: header.created,
             log: Log(log),
             files,
             included: header.included,

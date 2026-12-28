@@ -20,6 +20,9 @@ use crate::{
 /// Bump when the meaning of a key or the entry format changes.
 const SCHEMA: &str = "2";
 
+/// The reason for a miss although nothing changed.
+pub const SAME_INPUTS: &str = "same inputs, but no usable result is cached";
+
 /// Starts the labels of files that only the compiler knew about. Package names have no spaces.
 const INCLUDED: &str = "included file:";
 
@@ -191,7 +194,7 @@ impl Key {
             .map(|label| label.replace(char::is_control, "?"))
             .collect();
         if changes.is_empty() {
-            return Reason::new("same inputs, but no usable result is cached");
+            return Reason::new(SAME_INPUTS);
         }
         Reason {
             text: "changed".to_owned(),

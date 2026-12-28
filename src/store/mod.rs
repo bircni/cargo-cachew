@@ -1,6 +1,14 @@
-use std::{cell::RefCell, env, fmt::Display, path::Path};
+use std::{
+    cell::RefCell,
+    env,
+    fmt::Display,
+    path::Path,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use anyhow::Context as _;
+
+use serde::{Deserialize, Serialize};
 
 use crate::{config::Config, entry::Entry, key::Key};
 
@@ -20,6 +28,39 @@ pub fn max_size_mb(config: &Config) -> anyhow::Result<u64> {
     })
 }
 
+/// How long results can be used, which limits the effect of inputs that nobody declared.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+pub struct MaxAge {
+    days: Option<u64>,
+}
+
+impl MaxAge {
+    /// From the environment or the configuration. There is no limit by default.
+    pub fn new(config: &Config) -> anyhow::Result<Self> {
+        let days = match setting("CACHEW_MAX_AGE_DAYS", None) {
+            Some(value) => Some(value.parse().context("invalid CACHEW_MAX_AGE_DAYS")?),
+            None => config.cache.max_age_days,
+        };
+        Ok(Self { days })
+    }
+
+    /// Whether a result from this time, in seconds since 1970, is too old.
+    pub fn is_over(self, created: u64) -> bool {
+        self.days
+            .is_some_and(|days| now().saturating_sub(created) >= days.saturating_mul(24 * 60 * 60))
+    }
+
+    pub const fn is_set(self) -> bool {
+        self.days.is_some()
+    }
+}
+
+/// Seconds since 1970.
+pub fn now() -> u64 {
+    let time = SystemTime::now().duration_since(UNIX_EPOCH);
+    time.map_or(0, |time| time.as_secs())
+}
+
 /// The environment takes precedence over the configuration.
 fn setting(name: &str, configured: Option<&String>) -> Option<String> {
     let value = env::var(name).ok().filter(|value| !value.is_empty());
@@ -30,6 +71,7 @@ fn setting(name: &str, configured: Option<&String>) -> Option<String> {
 pub struct Store {
     local: Local,
     remote: RefCell<Option<S3>>,
+    max_age: MaxAge,
 }
 
 impl Store {
@@ -37,6 +79,7 @@ impl Store {
         Ok(Self {
             local: Local::new(Local::path(config, root)?),
             remote: RefCell::new(S3::new(config)?),
+            max_age: MaxAge::new(config)?,
         })
     }
 
@@ -44,19 +87,27 @@ impl Store {
         &self.local
     }
 
-    /// Looks an entry up. Broken entries and storage problems count as misses.
+    pub const fn max_age(&self) -> MaxAge {
+        self.max_age
+    }
+
+    /// Looks an entry up. Broken or old entries and storage problems count as misses.
     pub fn get(&self, key: &str) -> Option<Entry> {
+        // What a build includes depends on nothing but the key, so that does not get too old.
+        let is_old =
+            |entry: &Entry| entry.included.is_empty() && self.max_age.is_over(entry.created);
         let local = self
             .local
             .get(key)
             .and_then(|bytes| bytes.map(|bytes| Entry::decode(&bytes, key)).transpose());
         match local {
-            Ok(Some(entry)) => return Some(entry),
-            Ok(None) => {}
+            Ok(Some(entry)) if !is_old(&entry) => return Some(entry),
+            Ok(_) => {}
             Err(error) => warn("ignoring local cache entry", &error),
         }
         let bytes = self.with_remote("read from", |remote| remote.get(&entry_name(key)))??;
         match Entry::decode(&bytes, key) {
+            Ok(entry) if is_old(&entry) => None,
             Ok(entry) => {
                 if let Err(error) = self.local.put(key, &bytes) {
                     warn("could not write to the local cache", &error);

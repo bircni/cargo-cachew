@@ -7,6 +7,7 @@ fn entry(path: &str) -> Entry {
     Entry {
         key: "k".to_owned(),
         duration_ms: 5,
+        created: 7,
         log: Log(vec![
             (Stream::Stdout, b"out".to_vec()),
             (Stream::Stderr, b"err".to_vec()),

@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     exec::{self, Log},
     reach::{Binary, Reach},
-    store::Local,
+    store::{Local, MaxAge},
     task::Group,
 };
 
@@ -47,6 +47,7 @@ pub struct CaseSettings {
     pub std_libs: PathBuf,
     /// Whether to skip tests that passed before, or only to record new results.
     pub reuse: bool,
+    pub max_age: MaxAge,
 }
 
 /// The keys of the tests in one binary, and why others have none.
@@ -68,8 +69,8 @@ pub struct Record {
     pub log: Log,
     /// The key of a single test, if it can be cached.
     pub case: Option<String>,
-    /// Whether the test was skipped because it passed before.
-    pub cached: bool,
+    /// If the test was skipped because it passed before, when that was, in seconds since 1970.
+    pub cached: Option<u64>,
 }
 
 pub struct Session {
@@ -325,7 +326,7 @@ fn record(session: &Path, settings: &Settings, mut command: Command) -> anyhow::
         duration: start.elapsed(),
         log: outcome.log,
         case: None,
-        cached: false,
+        cached: None,
     };
     save(&new_record_path(session)?, &record)?;
     Ok(exec::exit_code(outcome.status))
@@ -344,11 +345,14 @@ fn record_nextest(
         .as_ref()
         .filter(|cases| cases.reuse)
         .zip(case.as_ref())
-        .is_some_and(|(cases, key)| Local::new(cases.cache_dir.clone()).has_case(key));
+        .and_then(|(cases, key)| {
+            let created = Local::new(cases.cache_dir.clone()).case(key);
+            created.filter(|&created| !cases.max_age.is_over(created))
+        });
     let mut record = Record {
         package: env::var("CARGO_PKG_NAME").context("nextest did not name the package")?,
         test: format!("{command:?}"),
-        success: cached,
+        success: cached.is_some(),
         duration: Duration::ZERO,
         log: Log::default(),
         case,
@@ -356,7 +360,7 @@ fn record_nextest(
     };
     let path = new_record_path(session)?;
     save(&path, &record)?;
-    if cached {
+    if cached.is_some() {
         println!("cachew: passed before with the same code");
         return Ok(ExitCode::SUCCESS);
     }

@@ -42,6 +42,8 @@ test-cases = true
 dir = "/var/cache/cachew"
 # The least recently used results are deleted above this size.
 max-size-mb = 5000
+# Results older than this are not used, so that a wrong one cannot stay forever. No limit by default.
+max-age-days = 30
 
 # Shares results between machines through a bucket.
 [s3]

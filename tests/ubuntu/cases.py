@@ -116,6 +116,7 @@ def write(root, state):
 def run(root, line, extra):
     env = {k: v for k, v in os.environ.items() if not k.startswith("CACHEW_") and k != "CARGO_TARGET_DIR"}
     env |= {"CACHEW_CACHE_DIR": str(work / "cache"), "CARGO_NET_OFFLINE": "true", "CARGO_TERM_COLOR": "never"}
+    env["CARGO_INCREMENTAL"] = "1"  # Cargo turns it off if `CI` is set.
     done = subprocess.run(
         line, cwd=root, env=env | {"CARGO_BUILD_JOBS": "3"} | extra, text=True, errors="replace",
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300,

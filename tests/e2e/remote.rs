@@ -109,6 +109,30 @@ fn s3_shares_results_between_checkouts() {
 }
 
 #[test]
+fn included_files_count_for_shared_results() {
+    let (url, _objects) = object_store();
+    let env = [
+        ("CACHEW_S3_BUCKET", "bucket"),
+        ("CACHEW_S3_ENDPOINT", url.as_str()),
+        ("CACHEW_S3_WRITE", "1"),
+        ("AWS_ACCESS_KEY_ID", "id"),
+        ("AWS_SECRET_ACCESS_KEY", "secret"),
+    ];
+    // Every checkout has an empty local cache and nothing built, so it cannot know the file.
+    let checkout = |text: &str| {
+        let workspace = workspace();
+        workspace.write("shared.txt", text);
+        let core = "pub fn one() -> i32 { include_str!(\"../../shared.txt\").len() as i32 }\n";
+        workspace.write("core/src/lib.rs", core);
+        workspace.cachew_env(&["run", "check"], &env)
+    };
+    checkout("1").assert_ok(&["3 ran"]);
+    checkout("1").assert_ok(&["3 cached"]);
+    checkout("2").assert_ok(&["1 cached, 2 ran"]);
+    checkout("1").assert_ok(&["3 cached"]);
+}
+
+#[test]
 fn an_unreachable_remote_does_not_fail_the_run() {
     let env = [
         ("CACHEW_S3_BUCKET", "bucket"),

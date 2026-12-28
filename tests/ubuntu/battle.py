@@ -83,8 +83,13 @@ def run(checkout, args, oracle):
     return done.returncode == 0, done.stdout
 
 
-def report(target):
-    root = ET.parse(target / "nextest/ci/junit.xml").getroot()
+def report(checkout):
+    """Reads the report and removes it. nextest does not put it in the target directory of Cargo."""
+    path = checkout / "target/nextest/ci/junit.xml"
+    if not path.exists():
+        return []
+    root = ET.parse(path).getroot()
+    path.unlink()
     cases = sorted(
         (suite.get("name"), case.get("name"), case.find("failure") is not None)
         for suite in root for case in suite
@@ -139,7 +144,9 @@ while time.monotonic() < end:
         judge, extra = ["check", *(select or ["--workspace"])], []
     command = ["run", task, *select, *flags, *extra]
     expected, wanted = run(checkout, judge, True)
+    cases = report(checkout)
     actual, output = run(checkout, command, False)
+    own = report(checkout)
     what = f"step {counts['steps']} in {checkout.name}: {' '.join(command)}\nstate: {state}"
     if expected != actual:
         die(f"Cargo says {expected}, cachew says {actual}\n{what}", wanted, output)
@@ -151,7 +158,6 @@ while time.monotonic() < end:
     if task == "test":
         failed = set(re.findall(r"^    `-p (\S+)", wanted, re.M))
     elif task == "nextest":
-        cases, own = report(work / f"oracle-{checkout.name}"), report(checkout / "target")
         if cases != own:
             die(f"the reports differ\n{what}\n{cases}\n{own}", output)
         failed = {suite.split("::")[0] for suite, _, bad in cases if bad}

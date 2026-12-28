@@ -11,4 +11,6 @@ cargo clippy --all-targets -- -D warnings 2>&1 | grep -vE '^ +(Checking|Compilin
 PARALLEL=3 tests/ubuntu/scenarios.sh target/debug/cargo-cachew tests/workspace; code=$?
 wait; grep -q 'suite exit 0' /work/suite.log || code=1
 grep -E "^test .*FAILED|panicked|test result|suite exit|missing" -A3 /work/suite.log
+# Alone, because it is one long loop.
+python3 tests/ubuntu/battle.py target/debug/cargo-cachew tests/workspace "${BATTLE_SECONDS:-60}" ${BATTLE_SEED:-} || code=1
 [ $code = 0 ] && [ $failed = 0 ] && echo 'EVERYTHING PASSED' || { echo 'SOMETHING FAILED (tests, scenarios or clippy)'; exit 1; }

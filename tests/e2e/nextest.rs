@@ -173,4 +173,26 @@ fn the_junit_report_has_the_tests_of_cached_packages() {
     }
 }
 
+#[test]
+fn the_junit_report_does_not_move_with_the_target_directory() {
+    if !has_nextest() {
+        return;
+    }
+    let workspace = workspace();
+    let config = "[profile.default.junit]\npath = \"junit.xml\"\n";
+    workspace.write(".config/nextest.toml", config);
+    let target = TempDir::new().unwrap();
+    let env = [("CARGO_BUILD_TARGET_DIR", target.path().to_str().unwrap())];
+    for change in ["1", "2"] {
+        workspace.write("app/fixture.txt", change);
+        workspace
+            .cachew_env(&["run", "nextest"], &env)
+            .assert_ok(&["0 failed"]);
+        let path = workspace.path().join("target/nextest/default/junit.xml");
+        let report = fs::read_to_string(path).unwrap();
+        assert_eq!(suites(&report).1, "3", "{report}");
+    }
+    assert!(!target.path().join("nextest").exists(), "the wrong place");
+}
+
 const CORE: &str = "pub fn one() -> i32 { 1 }\n#[test]\nfn works() { assert_eq!(one(), 1); }\n";

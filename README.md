@@ -65,7 +65,8 @@ hit unless you pass `--no-replay`.
   nextest settings
 - versions of rustc, Cargo and nextest
 - files outside the package, or ignored by git, that `include_str!`, `include_bytes!` or `include!`
-  compile into it or its local dependencies; cachew learns about them from the first build
+  add to it or to its local dependencies. Paths in quotes are read from the source code, and others,
+  such as `concat!(...)`, from what the compiler reports after a build
 - the command, and variables such as `RUSTFLAGS`, `CARGO_PROFILE_*` and `CC`
 
 **Anything else has to be declared**, or a cached success can be wrong. Typical cases are files
@@ -125,7 +126,10 @@ run, so use it after adding tests or in a nightly CI job. It does not block acce
   looked for in vain, except in doctests.
 - On macOS it works for `test`, but not for `nextest`. It only sees files that exist and were read. It
   sets their access times back, and other programs that read files at the same time, such as an
-  editor, can lead to false reports.
+  editor, can lead to false reports. It does not notice files that a test only copies with
+  `fs::copy`, because macOS does not read them for that. Use Linux where you can.
+- A test that finds a folder with `read_dir` depends on its list of files, so the suggestion is
+  `folder/*`. That adds the files in it and the names of its subfolders to the key.
 - It does not see environment variables, files outside of the workspace, or what build scripts read.
 
 ## Configuration
@@ -229,6 +233,8 @@ If the bucket is unreachable, the run continues with the local cache.
   any of them changes.
 - `build` restores binaries, examples and C libraries, but not Rust libraries or separate debug
   info. Cargo compiles those again when it needs them.
+- What the compiler reports is only found in the target directory of the workspace. If a custom task
+  builds somewhere else, declare files that are included with `concat!(...)` or by other macros.
 - Results are shared between folders. Only binaries that embed the path of their folder, for example
   with `env!("CARGO_MANIFEST_DIR")`, are built again in each folder. cachew does not notice paths
   that a build script writes into generated code, that a macro reads by itself, or that come from

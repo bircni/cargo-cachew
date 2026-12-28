@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     ffi::OsString,
     path::{Path, PathBuf},
     process::Command,
@@ -67,6 +67,23 @@ impl Workspace {
 
     pub fn root(&self) -> &Path {
         self.metadata.workspace_root.as_std_path()
+    }
+
+    /// Which of these files git would ignore. Outside of a repository, none.
+    pub fn ignored(&self, files: &BTreeSet<PathBuf>) -> BTreeSet<PathBuf> {
+        // Few at a time, because the length of a command line is limited.
+        let files: Vec<_> = files.iter().collect();
+        let ignored = files.chunks(100).flat_map(|files| {
+            let output = Command::new("git")
+                .args(["-c", "core.quotePath=false", "check-ignore", "--"])
+                .args(files)
+                .current_dir(self.root())
+                .output();
+            let text = output.map(|output| String::from_utf8_lossy(&output.stdout).into_owned());
+            let paths = text.unwrap_or_default();
+            paths.lines().map(PathBuf::from).collect::<Vec<_>>()
+        });
+        ignored.collect()
     }
 
     /// The directory with the compiled standard library of the host.

@@ -258,8 +258,11 @@ fn included_files_count_without_being_declared() {
 }
 
 #[test]
-fn included_files_count_for_every_task() {
-    let workspace = including_workspace();
+fn files_that_only_the_compiler_knows_count_for_every_task() {
+    let workspace = workspace();
+    // The path is not a literal, so it is not visible in the source code.
+    let core = "pub fn one() -> i32 { TEXT.len() as i32 }\npub const TEXT: &str = include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/../shared/a b.txt\"));\n";
+    workspace.write("core/src/lib.rs", core);
     let mut tasks = vec!["check", "clippy", "build"];
     if crate::support::has_nextest() {
         tasks.push("nextest");
@@ -273,8 +276,136 @@ fn included_files_count_for_every_task() {
         workspace.write("shared/a b.txt", "changed");
         workspace
             .cachew(&run)
-            .assert_ok(&["1 ran", "changed: included file:shared/a b.txt"]);
+            .assert_ok(&["1 ran", "changed: compiled file:shared/a b.txt"]);
+        // The results for both states are kept.
+        workspace.write("shared/a b.txt", "ok");
+        workspace.cachew(&run).assert_ok(&["1 cached"]);
     }
+}
+
+#[test]
+fn included_files_belong_to_their_own_checkout() {
+    // Both files are outside of the workspace, but in the same place relative to it.
+    let cache = TempDir::new().unwrap();
+    let checkout = |text: &str| {
+        let outer = TempDir::new().unwrap();
+        fs::write(outer.path().join("literal.txt"), "ok").unwrap();
+        fs::write(outer.path().join("compiled.txt"), text).unwrap();
+        let root = outer.path().join("ws");
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(
+            root.join("Cargo.toml"),
+            manifest("one", "").replace("edition", "publish = false\nedition"),
+        )
+        .unwrap();
+        let test = "#[test]\nfn works() {\n    assert_eq!(include_str!(\"../../literal.txt\"), \"ok\");\n    assert_eq!(include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/../compiled.txt\")), \"ok\");\n}\n";
+        fs::write(root.join("src/lib.rs"), test).unwrap();
+        (outer, root)
+    };
+    let run = |root: &std::path::Path| {
+        let output = Command::new(env!("CARGO_BIN_EXE_cargo-cachew"))
+            .args(["cachew", "run", "test"])
+            .current_dir(root)
+            .env_remove("CARGO_TARGET_DIR")
+            .env_remove("GITHUB_STEP_SUMMARY")
+            .env("CACHEW_CACHE_DIR", cache.path())
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stderr).into_owned();
+        (output.status.success(), text)
+    };
+    let (_first, root) = checkout("ok");
+    let (success, text) = run(&root);
+    assert!(success, "{text}");
+    let (_second, root) = checkout("ok");
+    let (_, text) = run(&root);
+    assert!(text.contains("1 cached"), "{text}");
+    let (_third, root) = checkout("broken");
+    let (success, text) = run(&root);
+    assert!(!success, "{text}");
+}
+
+#[test]
+fn files_that_only_rustdoc_includes_count() {
+    let workspace = workspace();
+    let example = |value: u8| format!("```\nassert_eq!(1, {value});\n```\n");
+    workspace.write("README.md", &example(1));
+    let lib = "#[cfg(doctest)]\n#[doc = include_str!(\"../../README.md\")]\nstruct Readme;\n";
+    workspace.write("other/src/lib.rs", lib);
+    let run = ["run", "test", "-p", "other"];
+    workspace.cachew(&run).assert_ok(&["1 ran"]);
+    workspace.cachew(&run).assert_ok(&["1 cached"]);
+    workspace.write("README.md", &example(2));
+    let output = workspace.cachew(&run);
+    assert!(!output.success, "the example is broken");
+    output.assert_has(&["changed: included file:README.md"]);
+}
+
+#[test]
+fn included_files_in_the_target_directory_count() {
+    let workspace = workspace();
+    workspace.write("target/prog.bin", "ok");
+    workspace.write("target/other.bin", "ok");
+    let test = "#[test]\nfn works() {\n    assert_eq!(include_str!(\"../../target/prog.bin\"), \"ok\");\n    assert_eq!(include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/../target/other.bin\")), \"ok\");\n}\n";
+    workspace.write("other/src/lib.rs", test);
+    let run = ["run", "test", "-p", "other"];
+    workspace.cachew(&run).assert_ok(&["1 ran"]);
+    workspace.cachew(&run).assert_ok(&["1 cached"]);
+    for file in ["target/prog.bin", "target/other.bin"] {
+        workspace.write(file, "broken");
+        assert!(!workspace.cachew(&run).success, "{file} has changed");
+        workspace.write(file, "ok");
+        workspace.cachew(&run).assert_ok(&["1 cached"]);
+    }
+}
+
+#[test]
+fn dep_info_is_found_in_nested_target_directories() {
+    let workspace = workspace();
+    workspace.write("shared.txt", "1");
+    let include = "pub const A: &str = include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/../shared.txt\"));\n";
+    workspace.write("other/src/lib.rs", include);
+    let config = "[tasks.nested]\ncommand = [\"cargo\", \"check\", \"--target-dir\", \"target/miri/platform\", \"-p\", \"{package}\"]\n";
+    workspace.write(".cachew.toml", config);
+    let run = ["run", "nested", "-p", "other"];
+    workspace.cachew(&run).assert_ok(&["1 ran"]);
+    workspace.cachew(&run).assert_ok(&["1 cached"]);
+    workspace.write("shared.txt", "2");
+    workspace.cachew(&run).assert_ok(&["1 ran"]);
+}
+
+#[test]
+fn ignored_files_from_build_scripts_are_no_inputs() {
+    let workspace = workspace();
+    git(workspace.path(), &["init", "-q"]);
+    workspace.write(".gitignore", "target\ngen.rs\n");
+    let build = "fn main() { println!(\"cargo::rerun-if-changed=build.rs\"); std::fs::write(\"gen.rs\", \"pub const A: u8 = 1;\").unwrap(); }\n";
+    workspace.write("other/build.rs", build);
+    workspace.write("other/src/lib.rs", "include!(\"../gen.rs\");\n");
+    let run = ["run", "check", "-p", "other"];
+    let output = workspace.cachew(&run);
+    output.assert_ok(&["1 ran"]);
+    assert!(!output.stderr.contains("not caching"), "{}", output.stderr);
+    // Like a new checkout.
+    fs::remove_file(workspace.path().join("other/gen.rs")).unwrap();
+    fs::remove_dir_all(workspace.path().join("target")).unwrap();
+    workspace.cachew(&run).assert_ok(&["1 cached"]);
+}
+
+#[test]
+fn patterns_see_new_folders() {
+    let workspace = workspace();
+    workspace.write("data/one/a.txt", "1");
+    let config = "[packages.other]\ninputs = [\"../data/*\"]\n";
+    workspace.write(".cachew.toml", config);
+    let run = ["run", "check", "-p", "other"];
+    workspace.cachew(&run).assert_ok(&["1 ran"]);
+    workspace.write("data/one/a.txt", "2");
+    workspace.cachew(&run).assert_ok(&["1 cached"]);
+    workspace.write("data/two/a.txt", "1");
+    workspace
+        .cachew(&run)
+        .assert_ok(&["1 ran", "other:input:../data/two/ (new)"]);
 }
 
 #[test]

@@ -2,6 +2,7 @@ use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     fs,
+    path::PathBuf,
     time::{Duration, Instant, SystemTime},
 };
 
@@ -67,7 +68,7 @@ pub fn run(args: &RunArgs) -> anyhow::Result<bool> {
     let mut summary = Summary::default();
     for task in &tasks {
         if task.group == Some(Group::Nextest) {
-            let report = Report::find(workspace.root(), workspace.target_dir(), &task.extra);
+            let report = Report::find(workspace.root(), &task.extra);
             runner.report.replace(report);
         }
         match task.group.filter(|_| runner.can_group()) {
@@ -185,6 +186,7 @@ impl Runner<'_> {
             .sandbox
             .then(|| Sandbox::new(self.workspace, task));
         let sandbox = sandbox.transpose()?;
+        let existing = sandbox.as_ref().map_or_default(Sandbox::existing);
         let session = Session::new(group, skip, self.case_settings(group, &pending)?, sandbox)?;
         let run: Vec<_> = pending.iter().map(|pending| pending.package).collect();
         let line = group.command(&session.cargo_args(), packages, &run, &task.extra);
@@ -235,10 +237,8 @@ impl Runner<'_> {
                 .iter()
                 .map(|record| (&record.test, record.success))
                 .collect();
-            let undeclared = self.undeclared(task, package, key.as_ref(), &included, &own)?;
-            if undeclared {
-                summary.fail(format!("{label} (undeclared inputs, see above)"));
-            }
+            let undeclared =
+                self.undeclared(task, package, key.as_ref(), &included, &own, &existing)?;
             if !outcome.status.success() && last.values().any(|success| !success) {
                 let stale = key.as_ref().filter(|_| verifying);
                 summary.finish(&label, State::Failed, duration);
@@ -252,6 +252,7 @@ impl Runner<'_> {
             }
             if undeclared {
                 summary.not_cached(&label, "it uses undeclared files");
+                summary.fail(format!("{label} (undeclared inputs, see above)"));
                 continue;
             }
             let Some(key) = key else { continue };
@@ -425,7 +426,7 @@ impl Runner<'_> {
             }
             match self.store.get(&key.hash) {
                 Some(entry) if !entry.included.is_empty() => {
-                    let key = key.with_included(self.workspace.root(), &entry.included)?;
+                    let key = key.with_compiled(self.workspace.root(), &entry.included)?;
                     let hit = self.store.get(&key.hash);
                     Ok((key, hit))
                 }
@@ -451,9 +452,15 @@ impl Runner<'_> {
         included: &Included<'_>,
         start: SystemTime,
     ) -> Option<Key> {
-        let now = now.ok().filter(|now| *now == before.base())?;
+        // Files that did not exist before and are included now were made by a build script. They
+        // are not inputs, because a new checkout does not have them.
+        let (now, outputs) = now.ok()?.without_new_includes(before);
+        if now != before.base() {
+            return None;
+        }
         let mut files = included.missing_from(&now, package).ok()?;
-        files.extend(before.included());
+        files.retain(|file| !outputs.contains(file));
+        files.extend(before.compiled());
         let root = self.workspace.root();
         let is_new = |file: &String| {
             let modified = fs::metadata(root.join(file)).and_then(|file| file.modified());
@@ -462,7 +469,7 @@ impl Runner<'_> {
         if files.iter().any(is_new) {
             return None;
         }
-        let key = now.with_included(root, &files).ok()?;
+        let key = now.with_compiled(root, &files).ok()?;
         key.extends(before).then_some(key)
     }
 
@@ -505,19 +512,19 @@ impl Runner<'_> {
         key: Option<&Key>,
         included: &Included<'_>,
         records: &[Record],
+        existing: &BTreeSet<PathBuf>,
     ) -> anyhow::Result<bool> {
         let Some(key) = key.filter(|_| self.args.sandbox) else {
             return Ok(false);
         };
         let mut access = Access::default();
         for record in records {
-            access.used.extend(record.access.used.iter().cloned());
-            access.missing.extend(record.access.missing.iter().cloned());
+            access.add(record.access.clone().settle(existing));
         }
         let files = included.missing_from(key, package)?;
-        let key = key.with_included(self.workspace.root(), &files)?;
+        let key = key.with_compiled(self.workspace.root(), &files)?;
         let access = sandbox::undeclared(access, &key, package, &task.name, self.workspace)?;
-        if access == Access::default() {
+        if access.is_empty() {
             return Ok(false);
         }
         eprintln!(
@@ -536,7 +543,7 @@ impl Runner<'_> {
         outcome: &Outcome,
     ) -> Option<BTreeMap<String, String>> {
         let mut report = self.report.borrow_mut();
-        Some(report.as_mut()?.collect(start, outcome.status.success()))
+        report.as_mut()?.collect(start, outcome.status.success())
     }
 
     /// Reports a failure. `stale` is the hash of a cached success that it disproves.
@@ -559,7 +566,7 @@ impl Runner<'_> {
 
     fn save(&self, task: &Task, package: &Package, key: &Key, entry: &Entry) {
         self.store.put(entry);
-        let included = key.included();
+        let included = key.compiled();
         if !included.is_empty() {
             self.store.put(&Entry::pointer(key.base().hash, included));
         }
@@ -664,11 +671,8 @@ fn unchanged_packages(
             let now = keys
                 .group_key(pending.package, &task.name, command, packages)
                 .ok();
-            pending
-                .key
-                .as_ref()
-                .map(Key::base)
-                .is_some_and(|key| now == Some(key))
+            let keys = pending.key.as_ref().zip(now);
+            keys.is_some_and(|(before, now)| now.without_new_includes(before).0 == before.base())
         })
         .map(|pending| pending.package.name.to_string())
         .collect())

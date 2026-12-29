@@ -10,6 +10,7 @@ use anyhow::ensure;
 use cargo_metadata::Package;
 
 use crate::{
+    affected::{Base, Comparison},
     cli::RunArgs,
     config::FILE,
     edit::add_inputs,
@@ -61,6 +62,14 @@ pub fn run(args: &RunArgs) -> anyhow::Result<bool> {
         runner.check_sandbox(&tasks)?;
     }
 
+    let base = args
+        .affected
+        .then(|| Base::new(&workspace, args.base.as_deref()))
+        .transpose()?;
+    let comparison = base
+        .as_ref()
+        .map(|base| Comparison::new(&workspace, base, &runner.store));
+
     let mut summary = Summary::default();
     for task in &tasks {
         if task.once {
@@ -68,9 +77,14 @@ pub fn run(args: &RunArgs) -> anyhow::Result<bool> {
             continue;
         }
         let group = task.group.filter(|_| runner.can_group());
+        let unaffected = match &comparison {
+            Some(comparison) => unaffected(comparison, task, group, args.isolated, &packages)?,
+            None => BTreeSet::new(),
+        };
         let names: Vec<_> = packages
             .iter()
             .map(|package| package.name.as_str())
+            .filter(|name| !unaffected.contains(*name))
             .collect();
         if names.is_empty() {
             continue;
@@ -82,6 +96,7 @@ pub fn run(args: &RunArgs) -> anyhow::Result<bool> {
             ));
             continue;
         }
+        runner.unaffected.replace(unaffected);
         if task.group == Some(Group::Nextest) {
             let report = Report::find(workspace.root(), &task.extra);
             runner.report.replace(report);
@@ -95,7 +110,9 @@ pub fn run(args: &RunArgs) -> anyhow::Result<bool> {
             Some(group) => runner.run_group(task, group, &packages, &mut summary)?,
             None => {
                 for package in &packages {
-                    runner.run_one(task, package, &mut summary)?;
+                    if !runner.unaffected.borrow().contains(package.name.as_str()) {
+                        runner.run_one(task, package, &mut summary)?;
+                    }
                 }
             }
         }
@@ -119,6 +136,32 @@ pub fn run(args: &RunArgs) -> anyhow::Result<bool> {
     Ok(summary.success())
 }
 
+/// The packages that did not change since the base.
+fn unaffected(
+    comparison: &Comparison<'_>,
+    task: &Task,
+    group: Option<Group>,
+    isolated: bool,
+    packages: &[&Package],
+) -> anyhow::Result<BTreeSet<String>> {
+    let together = group.filter(|_| !isolated).map(|group| (group, packages));
+    let affected: BTreeSet<_> = comparison
+        .changes(task, packages, together)?
+        .into_iter()
+        .map(|(package, _)| package.name.as_str())
+        .collect();
+    let unaffected: BTreeSet<_> = packages
+        .iter()
+        .map(|package| package.name.to_string())
+        .filter(|name| !affected.contains(name.as_str()))
+        .collect();
+    if !unaffected.is_empty() {
+        let names = Vec::from_iter(unaffected.iter().map(String::as_str)).join(", ");
+        eprintln!("cachew: {} is not affected in {names}", task.name);
+    }
+    Ok(unaffected)
+}
+
 /// A package whose tests have to run.
 struct Pending<'a> {
     package: &'a Package,
@@ -135,6 +178,8 @@ struct Runner<'a> {
     store: Store,
     /// The `JUnit` report of the current task, if nextest writes one.
     report: RefCell<Option<Report>>,
+    /// The packages that the current task leaves out.
+    unaffected: RefCell<BTreeSet<String>>,
     /// The commands of tasks without a package that have run, and whether they succeeded.
     done: RefCell<HashMap<Vec<String>, bool>>,
 }
@@ -146,6 +191,7 @@ impl<'r> Runner<'r> {
             workspace,
             store,
             report: RefCell::default(),
+            unaffected: RefCell::default(),
             done: RefCell::default(),
         }
     }
@@ -189,6 +235,10 @@ impl Runner<'_> {
         let mut pending = Vec::new();
         let keys = KeyBuilder::new(self.workspace)?;
         for &package in packages {
+            if self.unaffected.borrow().contains(package.name.as_str()) {
+                skip.insert(package.name.to_string());
+                continue;
+            }
             let label = format!("{} {}", task.name, package.name);
             let (key, hit) = self.look_up(task, package, &label, || {
                 keys.group_key(package, &task.name, key_command, packages)

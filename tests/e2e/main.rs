@@ -1,5 +1,6 @@
 //! Runs the real binary, with the real Cargo, on small temporary workspaces.
 
+mod affected;
 mod config;
 mod inputs;
 mod nextest;

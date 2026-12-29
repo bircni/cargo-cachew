@@ -14,6 +14,8 @@ pub enum Command {
     Run(RunArgs),
     /// Show the inputs of a task that changed since its last success
     Why(WhyArgs),
+    /// List the packages that changed since a commit, including those that depend on them
+    Affected(AffectedArgs),
     /// Delete the least recently used local entries above a size limit
     Gc {
         /// Overrides the configured limit
@@ -52,6 +54,13 @@ pub struct RunArgs {
     /// Add the files that --sandbox finds to `.cachew.toml`
     #[arg(long, requires = "sandbox")]
     pub write: bool,
+    /// Skip packages that did not change since a commit, also if they are not cached
+    #[arg(long)]
+    pub affected: bool,
+    /// The branch or commit to compare with. What counts is where the current branch left it
+    /// (default: origin/HEAD)
+    #[arg(long, requires = "affected", value_name = "COMMIT")]
+    pub base: Option<String>,
     /// Show what would run, and why, without running it
     #[arg(long)]
     pub dry_run: bool,
@@ -88,4 +97,15 @@ pub struct WhyArgs {
     /// Extra arguments of the run
     #[arg(last = true)]
     pub args: Vec<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct AffectedArgs {
+    /// The branch or commit to compare with. What counts is where the current branch left it
+    /// (default: origin/HEAD)
+    #[arg(long, value_name = "COMMIT")]
+    pub base: Option<String>,
+    /// Print a JSON list, for example for the job matrix of a CI workflow
+    #[arg(long)]
+    pub json: bool,
 }

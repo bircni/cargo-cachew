@@ -102,3 +102,15 @@ fn outputs_must_not_replace_other_files() {
         result.assert_has(&[&format!("the output `{output}`")]);
     }
 }
+
+#[test]
+fn changes_of_a_needed_task_affect_its_users() {
+    let workspace = page_workspace();
+    git(workspace.path(), &["add", "."]);
+    git(workspace.path(), &["commit", "-q", "-m", "one"]);
+    let affected = ["affected", "--base", "HEAD"];
+    workspace.cachew(&["run", "build"]).assert_ok(&[]);
+    assert_eq!(workspace.cachew(&affected).stdout, "");
+    workspace.write("web/page.txt", "two");
+    assert_eq!(workspace.cachew(&affected).stdout, "app\n");
+}

@@ -31,6 +31,8 @@ cargo cachew run test --dry-run             # what would run, and why
 cargo cachew run test --verify              # re-run cached tasks to find stale successes
 cargo cachew run test --force               # run everything and refresh the cache
 cargo cachew run test --sandbox             # find files that tests use but nobody declared
+cargo cachew run test --affected --base main  # skip what did not change since a commit
+cargo cachew affected --base main --json    # list what changed
 cargo cachew why test core                  # which inputs changed since the last success
 cargo cachew gc --max-size-mb 1000          # also: clean, dir
 ```
@@ -195,6 +197,17 @@ inputs, and `env` adds variables. `depends-on` can also be set for a task in gen
 
 **On a hit, the folders in `outputs` are replaced**: files that are not part of the result are
 deleted. cachew refuses outputs that contain files tracked by git.
+
+## Only what changed
+
+`cargo cachew affected --base main` lists the packages that changed since the current branch left
+`main`, and those that depend on them. It compares the same inputs as the cache, including changes
+that are not committed, but needs no earlier results. In CI, fetch enough history for it, and use
+`--json` for a job matrix. The default for `--base` is `origin/HEAD`.
+
+`run <task> --affected` skips the other packages, and assumes that they pass on the base. As `test`
+and `nextest` build all packages together, a changed `Cargo.toml` affects all of them there.
+Inputs that git does not know cannot be compared, such as generated files that it ignores.
 
 ## Caching single tests
 

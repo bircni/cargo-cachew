@@ -7,12 +7,13 @@ Skip Cargo tasks whose inputs did not change
 Usage: cargo cachew <COMMAND>
 
 Commands:
-  run    Run tasks for workspace packages, reusing cached successes
-  why    Show the inputs of a task that changed since its last success
-  gc     Delete the least recently used local entries above a size limit
-  clean  Delete all local entries
-  dir    Print the local cache directory
-  help   Print this message or the help of the given subcommand(s)
+  run       Run tasks for workspace packages, reusing cached successes
+  why       Show the inputs of a task that changed since its last success
+  affected  List the packages that changed since a commit, including those that depend on them
+  gc        Delete the least recently used local entries above a size limit
+  clean     Delete all local entries
+  dir       Print the local cache directory
+  help      Print this message or the help of the given subcommand(s)
 
 Options:
   -h, --help

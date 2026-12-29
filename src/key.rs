@@ -329,6 +329,8 @@ pub struct KeyBuilder<'a> {
     workspace: &'a Workspace,
     common: BTreeMap<String, String>,
     packages: RefCell<HashMap<PackageId, BTreeMap<String, String>>>,
+    /// Whether to look at what the tasks before use, and not at what they created.
+    ignore_outputs: bool,
 }
 
 impl<'a> KeyBuilder<'a> {
@@ -371,6 +373,15 @@ impl<'a> KeyBuilder<'a> {
             workspace,
             common,
             packages: RefCell::default(),
+            ignore_outputs: false,
+        })
+    }
+
+    /// For states of the workspace in which nothing was built.
+    pub fn for_comparison(workspace: &'a Workspace) -> anyhow::Result<Self> {
+        Ok(Self {
+            ignore_outputs: true,
+            ..Self::new(workspace)?
         })
     }
 
@@ -427,7 +438,7 @@ impl<'a> KeyBuilder<'a> {
             let settings = config.tasks.get(name);
             let settings = settings.with_context(|| format!("no settings for `{name}`"))?;
             // With the same outputs, it does not matter what they were made from.
-            let state = if settings.outputs.is_empty() {
+            let state = if self.ignore_outputs || settings.outputs.is_empty() {
                 self.once_key(name, &needed.command)?.hash
             } else {
                 let mut files = BTreeMap::new();

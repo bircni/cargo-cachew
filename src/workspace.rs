@@ -24,7 +24,7 @@ pub struct Workspace {
 
 impl Workspace {
     pub fn load(with_nextest: bool) -> anyhow::Result<Self> {
-        let mut workspace = Self::read()?;
+        let mut workspace = Self::read(None)?;
         let root = workspace.root();
         let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
         let mut toolchain = BTreeMap::from([
@@ -39,12 +39,23 @@ impl Workspace {
         Ok(workspace)
     }
 
+    /// Loads another state of the workspace, to compare it with this one. The tools count as the
+    /// same, because a file that selects others is an input itself.
+    pub fn load_base(root: &Path, current: &Self) -> anyhow::Result<Self> {
+        let mut workspace = Self::read(Some(root))?;
+        workspace.toolchain.clone_from(&current.toolchain);
+        Ok(workspace)
+    }
+
     /// Reads everything but the versions of the tools.
-    fn read() -> anyhow::Result<Self> {
+    fn read(dir: Option<&Path>) -> anyhow::Result<Self> {
         // Optional dependencies only show up in the graph when their feature is on. Resolving
         // with all features gives a superset, so the key never misses a dependency.
         let mut command = MetadataCommand::new();
         command.other_options(vec!["--all-features".to_owned()]);
+        if let Some(dir) = dir {
+            command.current_dir(dir);
+        }
         let metadata = command.exec()?;
         let root = metadata.workspace_root.as_std_path();
         let config = Config::load(root)?;

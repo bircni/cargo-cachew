@@ -10,6 +10,7 @@ use crate::{
     store::Local,
 };
 
+mod affected;
 mod cli;
 mod config;
 mod edit;
@@ -52,6 +53,7 @@ fn real_main() -> anyhow::Result<bool> {
     match cli.command {
         Command::Run(args) => run::run(&args),
         Command::Why(args) => run::why(&args),
+        Command::Affected(args) => affected::list(&args),
         Command::Gc { max_size_mb } => {
             let removed = local_cache()?
                 .gc(max_size_mb.map_or_else(|| store::max_size_mb(&config()?), Ok)?)?;

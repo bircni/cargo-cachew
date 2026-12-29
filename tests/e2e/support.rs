@@ -179,6 +179,10 @@ pub fn git(dir: &Path, args: &[&str]) {
         .status()
         .unwrap();
     assert!(status.success(), "git {args:?} failed");
+    if args.first() == Some(&"init") {
+        // Git for Windows changes the ends of lines in the files that it checks out.
+        git(dir, &["config", "core.autocrlf", "false"]);
+    }
 }
 
 /// The text without colors, which CI turns on.

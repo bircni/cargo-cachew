@@ -138,7 +138,9 @@ fn changes_of_a_needed_task_affect_its_users() {
     git(workspace.path(), &["commit", "-q", "-m", "one"]);
     let affected = ["affected", "--base", "HEAD"];
     workspace.cachew(&["run", "build"]).assert_ok(&[]);
-    assert_eq!(workspace.cachew(&affected).stdout, "");
+    let output = workspace.cachew(&affected);
+    output.assert_ok(&[]);
+    assert_eq!(output.stdout, "");
     workspace.write("web/page.txt", "two");
     assert_eq!(workspace.cachew(&affected).stdout, "app\n");
 }

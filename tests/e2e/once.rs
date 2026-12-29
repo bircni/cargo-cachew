@@ -140,7 +140,7 @@ fn changes_of_a_needed_task_affect_its_users() {
     workspace.cachew(&["run", "build"]).assert_ok(&[]);
     let output = workspace.cachew(&affected);
     output.assert_ok(&[]);
-    assert_eq!(output.stdout, "");
+    assert_eq!(output.stdout, "", "{}", output.stderr);
     workspace.write("web/page.txt", "two");
     assert_eq!(workspace.cachew(&affected).stdout, "app\n");
 }

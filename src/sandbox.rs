@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     config::{FILE, LOCAL_FILE},
+    included::normalize,
     key::{Key, declared_inputs},
     task::Task,
     workspace::Workspace,
@@ -335,9 +336,7 @@ fn paths(args: &str, cwd: &mut PathBuf) -> Vec<PathBuf> {
             base = Some(folder);
         } else if !text.is_empty() {
             let base = base.take();
-            paths.push(crate::included::normalize(
-                &base.as_ref().unwrap_or(cwd).join(text),
-            ));
+            paths.push(normalize(&base.as_ref().unwrap_or(cwd).join(text)));
         }
         // What follows are the arguments of a program or the details of a file.
         if after.starts_with(", [") || after.contains(", {") && !is_folder {
@@ -412,6 +411,17 @@ pub fn undeclared(
         .filter_map(|file| file.canonicalize().ok())
         .collect();
     known.extend(targets);
+    // Everything in the folders that build scripts watch.
+    let watched: Vec<_> = key
+        .compiled()
+        .iter()
+        .filter(|path| path.ends_with('/'))
+        .map(|path| normalize(&workspace.root().join(path)))
+        .collect();
+    let is_watched = |path: &PathBuf| watched.iter().any(|dir| path.starts_with(dir));
+    for paths in [&mut access.used, &mut access.missing, &mut access.listed] {
+        paths.retain(|path| !is_watched(path));
+    }
     access.used.retain(|file| !known.contains(file));
 
     let mut own: Vec<&Path> = Vec::new();

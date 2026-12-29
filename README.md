@@ -67,11 +67,13 @@ hit unless you pass `--no-replay`.
 - files outside the package, or ignored by git, that `include_str!`, `include_bytes!` or `include!`
   add to it or to its local dependencies. Paths in quotes are read from the source code, and others,
   such as `concat!(...)`, from what the compiler reports after a build
+- files, folders and variables that build scripts of the package or of its local dependencies name
+  with `cargo::rerun-if-changed` and `cargo::rerun-if-env-changed`, except for files in `.git`
 - the command, and variables such as `RUSTFLAGS`, `CARGO_PROFILE_*` and `CC`
 
 **Anything else has to be declared**, or a cached success can be wrong. Typical cases are files
-outside the package or ignored by git that tests or build scripts read while they run, and
-variables read by tests, build scripts or `env!`:
+outside the package or ignored by git that tests read while they run, or that build scripts read
+without telling Cargo, and variables read by tests or `env!`:
 
 ```toml
 # .cachew.toml

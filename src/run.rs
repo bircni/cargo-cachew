@@ -2,7 +2,7 @@ use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime},
 };
 
@@ -18,7 +18,7 @@ use crate::{
     hook::{CaseSettings, Record, Session},
     included::Included,
     junit::Report,
-    key::{Key, KeyBuilder, SAME_INPUTS, unmatched_inputs},
+    key::{Key, KeyBuilder, SAME_INPUTS, folder_files, unmatched_inputs},
     sandbox::{self, Access, Sandbox},
     store::{Store, last_name, max_size_mb},
     summary::{Reason, State, Summary},
@@ -426,7 +426,7 @@ impl Runner<'_> {
             }
             match self.store.get(&key.hash) {
                 Some(entry) if !entry.included.is_empty() => {
-                    let key = key.with_compiled(self.workspace.root(), &entry.included)?;
+                    let key = key.with_compiled(self.workspace, &entry.included)?;
                     let hit = self.store.get(&key.hash);
                     Ok((key, hit))
                 }
@@ -442,7 +442,7 @@ impl Runner<'_> {
         }
     }
 
-    /// Adds the files that the compiler included to a key. Returns nothing if any input changed
+    /// Adds what the compiler included and what build scripts watch to a key. Returns nothing if any input changed
     /// since `start`, because the result then belongs to neither state.
     fn key_after_run(
         &self,
@@ -462,14 +462,22 @@ impl Runner<'_> {
         files.retain(|file| !outputs.contains(file));
         files.extend(before.compiled());
         let root = self.workspace.root();
-        let is_new = |file: &String| {
-            let modified = fs::metadata(root.join(file)).and_then(|file| file.modified());
+        let is_new_file = |file: &Path| {
+            let modified = fs::metadata(file).and_then(|file| file.modified());
             modified.is_ok_and(|modified| modified > start)
+        };
+        let is_new = |file: &String| {
+            let path = root.join(file);
+            is_new_file(&path)
+                || file.ends_with('/')
+                    && path.is_dir()
+                    && folder_files(self.workspace, &path)
+                        .map_or(true, |files| files.iter().any(|file| is_new_file(file)))
         };
         if files.iter().any(is_new) {
             return None;
         }
-        let key = now.with_compiled(root, &files).ok()?;
+        let key = now.with_compiled(self.workspace, &files).ok()?;
         key.extends(before).then_some(key)
     }
 
@@ -522,7 +530,7 @@ impl Runner<'_> {
             access.add(record.access.clone().settle(existing));
         }
         let files = included.missing_from(key, package)?;
-        let key = key.with_compiled(self.workspace.root(), &files)?;
+        let key = key.with_compiled(self.workspace, &files)?;
         let access = sandbox::undeclared(access, &key, package, &task.name, self.workspace)?;
         if access.is_empty() {
             return Ok(false);

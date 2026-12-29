@@ -19,7 +19,7 @@ use crate::{
 };
 
 /// Bump when the meaning of a key or the entry format changes.
-const SCHEMA: &str = "2";
+const SCHEMA: &str = "3";
 
 /// The reason for a miss although nothing changed.
 pub const SAME_INPUTS: &str = "same inputs, but no usable result is cached";
@@ -28,8 +28,15 @@ pub const SAME_INPUTS: &str = "same inputs, but no usable result is cached";
 /// `include_str!`. Package names have no spaces.
 const INCLUDED: &str = "included file:";
 
-/// Starts the labels of files that only the compiler knew about.
+/// Starts the labels of files that only the compiler or a build script knew about. Folders end with
+/// a slash.
 const COMPILED: &str = "compiled file:";
+
+/// Starts the labels of variables that only a build script knew about.
+const SCRIPT_ENV: &str = "build script variable:";
+
+/// Tells variables apart from files in a list of late inputs.
+const ENV_PREFIX: &str = "env:";
 
 /// Files outside a package that change how it is built, linted or tested.
 const ROOT_FILES: &[&str] = &[
@@ -146,28 +153,63 @@ impl Key {
         self.has(&format!("{INCLUDED}{file}")) || self.has(&format!("{COMPILED}{file}"))
     }
 
-    /// The key as it is known before a build, without the files that only the compiler knew about.
+    /// Whether a variable is in the key, or never has to be. Returns its name for a list of late
+    /// inputs otherwise.
+    pub fn missing_env(&self, name: &str) -> Option<String> {
+        let is_known = ["env:", SCRIPT_ENV]
+            .iter()
+            .any(|prefix| self.has(&format!("{prefix}{name}")));
+        // Compiler caches must not change results, and Cargo sets the output folder itself.
+        let is_excluded =
+            ENV_EXCLUDED.contains(&name) || matches!(name, "RUSTC_WRAPPER" | "OUT_DIR");
+        (!is_known && !is_excluded).then(|| format!("{ENV_PREFIX}{name}"))
+    }
+
+    /// The key as it is known before a build, without what only the build knew about.
     pub fn base(&self) -> Self {
         let mut inputs = self.inputs.clone();
-        inputs.retain(|label, _| !label.starts_with(COMPILED));
+        inputs.retain(|label, _| !is_late(label));
         Self::new(inputs)
     }
 
-    /// The files that only the compiler knew about.
+    /// The late inputs: files, folders and variables that only the build knew about.
     pub fn compiled(&self) -> BTreeSet<String> {
         self.inputs
             .keys()
-            .filter_map(|label| label.strip_prefix(COMPILED))
-            .map(str::to_owned)
+            .filter_map(|label| {
+                let variable = label.strip_prefix(SCRIPT_ENV);
+                variable
+                    .map(|name| format!("{ENV_PREFIX}{name}"))
+                    .or_else(|| label.strip_prefix(COMPILED).map(str::to_owned))
+            })
             .collect()
     }
 
-    /// Adds the current content of such files, relative to the workspace root.
-    pub fn with_compiled(&self, root: &Path, files: &BTreeSet<String>) -> anyhow::Result<Self> {
+    /// Adds the current state of late inputs. Files are relative to the workspace root.
+    pub fn with_compiled(
+        &self,
+        workspace: &Workspace,
+        late: &BTreeSet<String>,
+    ) -> anyhow::Result<Self> {
         let mut inputs = self.inputs.clone();
-        for file in files {
+        for file in late {
+            if let Some(name) = file.strip_prefix(ENV_PREFIX) {
+                let value = env::var_os(name).map_or_else(
+                    || "unset".to_owned(),
+                    |value| blake3::hash(value.as_encoded_bytes()).to_hex().to_string(),
+                );
+                inputs.insert(format!("{SCRIPT_ENV}{name}"), value);
+                continue;
+            }
             let label = format!("{COMPILED}{file}");
-            add_file(&mut inputs, label.clone(), &root.join(file))?;
+            let path = workspace.root().join(file);
+            if file.ends_with('/') {
+                if path.is_dir() {
+                    inputs.insert(label.clone(), hash_folder(workspace, &path)?);
+                }
+            } else {
+                add_file(&mut inputs, label.clone(), &path)?;
+            }
             inputs.entry(label).or_insert_with(|| "missing".to_owned());
         }
         Ok(Self::new(inputs))
@@ -243,7 +285,7 @@ impl Key {
                 |label| match (previous.inputs.get(label), self.inputs.get(label)) {
                     (None, _) => Some(format!("{label} (new)")),
                     // They are only known after a build.
-                    (_, None) if label.starts_with(COMPILED) => None,
+                    (_, None) if is_late(label) => None,
                     (_, None) => Some(format!("{label} (removed)")),
                     (old, new) => (old != new).then(|| label.clone()),
                 },
@@ -472,6 +514,41 @@ fn external(package: &Package) -> String {
         .as_ref()
         .map_or("", |source| source.repr.as_str());
     format!("dependency:{}@{} ({source})", package.name, package.version)
+}
+
+/// Whether an input is only known after a build.
+fn is_late(label: &str) -> bool {
+    label.starts_with(COMPILED) || label.starts_with(SCRIPT_ENV)
+}
+
+/// All files in a folder that a build script watches, except for what Cargo and git put there.
+pub fn folder_files(workspace: &Workspace, dir: &Path) -> anyhow::Result<BTreeSet<PathBuf>> {
+    let outputs = [workspace.target_dir(), workspace.build_dir()].map(Path::to_owned);
+    let walk = WalkBuilder::new(dir)
+        .standard_filters(false)
+        .follow_links(true)
+        .filter_entry(move |entry| {
+            !outputs.iter().any(|output| entry.path() == output)
+                && entry.file_name() != ".git"
+                && entry.file_name() != ".DS_Store"
+        })
+        .build();
+    let mut files = BTreeSet::new();
+    for entry in walk {
+        let entry = entry.with_context(|| format!("failed to list {}", dir.display()))?;
+        if entry.file_type().is_some_and(|kind| kind.is_file()) {
+            files.insert(entry.into_path());
+        }
+    }
+    Ok(files)
+}
+
+fn hash_folder(workspace: &Workspace, dir: &Path) -> anyhow::Result<String> {
+    let mut inputs = BTreeMap::new();
+    for file in folder_files(workspace, dir)? {
+        add_file(&mut inputs, relative(&file, dir), &file)?;
+    }
+    Ok(Key::new(inputs).hash)
 }
 
 fn hash(text: &str) -> String {

@@ -1,5 +1,6 @@
 //! Finds files that were compiled into a package but are not part of it, for example through
-//! `include_str!("../../shared.json")`. The compiler lists them in its dep-info files.
+//! `include_str!("../../shared.json")`. The compiler lists them in its dep-info files. Also finds what
+//! build scripts told Cargo to watch, which Cargo keeps next to their outputs.
 
 use std::{
     collections::{BTreeSet, HashMap},
@@ -11,7 +12,7 @@ use anyhow::Context as _;
 use cargo_metadata::{Package, PackageId};
 
 use crate::{
-    key::{Key, relative},
+    key::{Key, folder_files, relative},
     workspace::Workspace,
 };
 
@@ -23,6 +24,34 @@ const MAX_DEPTH: usize = 5;
 pub struct Included<'a> {
     workspace: &'a Workspace,
     files: HashMap<&'a PackageId, BTreeSet<PathBuf>>,
+    scripts: HashMap<&'a PackageId, Watched>,
+}
+
+/// What a build script told Cargo to watch.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Watched {
+    pub paths: BTreeSet<String>,
+    pub variables: BTreeSet<String>,
+}
+
+impl Watched {
+    /// Reads `cargo::rerun-if-changed=path` and similar lines, also with the older single colon.
+    pub fn read(&mut self, output: &str) {
+        for line in output.lines() {
+            let line = line
+                .strip_prefix("cargo::")
+                .or_else(|| line.strip_prefix("cargo:"));
+            let Some((name, value)) = line.and_then(|line| line.split_once('=')) else {
+                continue;
+            };
+            let list = match name {
+                "rerun-if-changed" => &mut self.paths,
+                "rerun-if-env-changed" => &mut self.variables,
+                _ => continue,
+            };
+            list.insert(value.trim_end().to_owned());
+        }
+    }
 }
 
 impl<'a> Included<'a> {
@@ -66,11 +95,25 @@ impl<'a> Included<'a> {
                 }
             }
         }
-        Self { workspace, files }
+        let mut scripts: HashMap<_, Watched> = HashMap::new();
+        for (name, output) in script_outputs(workspace) {
+            let Ok(text) = fs::read(&output) else {
+                continue;
+            };
+            for package in local.iter().filter(|package| package.name.as_str() == name) {
+                let watched = scripts.entry(&package.id).or_default();
+                watched.read(&String::from_utf8_lossy(&text));
+            }
+        }
+        Self {
+            workspace,
+            files,
+            scripts,
+        }
     }
 
-    /// The files that went into a package or its dependencies, but are not in its key. Paths are
-    /// relative to the workspace root.
+    /// The files that went into a package or its dependencies, and what their build scripts watch,
+    /// as far as it is not in the key. Paths are relative to the workspace root.
     pub fn missing_from(&self, key: &Key, package: &Package) -> anyhow::Result<BTreeSet<String>> {
         let mut local = Vec::new();
         for dependency in self.workspace.closure(package)? {
@@ -95,12 +138,53 @@ impl<'a> Included<'a> {
         let files = local
             .iter()
             .filter_map(|(package, ..)| self.files.get(&package.id));
-        Ok(files
+        let mut missing: BTreeSet<_> = files
             .flatten()
             .filter(|file| !is_output(file) && !is_known(file))
             .map(|file| relative_path(file, self.workspace.root()))
             .filter(|file| !key.includes(file))
-            .collect())
+            .collect();
+        for (package, _, dir) in &local {
+            let Some(watched) = self.scripts.get(&package.id) else {
+                continue;
+            };
+            missing.extend(
+                watched
+                    .variables
+                    .iter()
+                    .filter_map(|name| key.missing_env(name)),
+            );
+            for path in &watched.paths {
+                let path = normalize(&dir.join(path));
+                if !self.can_watch(&path) {
+                    continue;
+                }
+                let mut name = relative_path(&path, self.workspace.root());
+                if path.is_dir() {
+                    let files = folder_files(self.workspace, &path)?;
+                    let is_own = local.iter().any(|(_, _, dir)| path.starts_with(dir));
+                    if is_own && files.iter().all(|file| is_known(file)) {
+                        continue;
+                    }
+                    name.push('/');
+                } else if is_known(&path) {
+                    continue;
+                }
+                if !key.includes(&name) {
+                    missing.insert(name);
+                }
+            }
+        }
+        Ok(missing)
+    }
+
+    /// Whether a path that a build script watches can be an input. The state of git differs between
+    /// checkouts and changes with each commit, so it only counts if it is declared.
+    fn can_watch(&self, path: &Path) -> bool {
+        let is_output = [self.workspace.target_dir(), self.workspace.build_dir()]
+            .iter()
+            .any(|dir| path.starts_with(dir));
+        !is_output && !path.iter().any(|part| part == ".git")
     }
 }
 
@@ -245,6 +329,29 @@ fn dep_info_files(workspace: &Workspace, local: &[&Package]) -> Vec<PathBuf> {
         .flat_map(|dir| list(dir))
         .filter(|path| path.extension().is_some_and(|extension| extension == "d"))
         .collect()
+}
+
+/// The recorded output of all build scripts, with the names of their packages. It is in
+/// `build/<package>-<hash>/output`, or in `build/<package>/<hash>/run/stdout` for newer versions of
+/// Cargo.
+fn script_outputs(workspace: &Workspace) -> Vec<(String, PathBuf)> {
+    let mut outputs = Vec::new();
+    // `<profile>`, or `<platform>/<profile>`.
+    let profiles = list(workspace.build_dir());
+    let nested: Vec<_> = profiles.iter().flat_map(|dir| list(dir)).collect();
+    for profile in profiles.iter().chain(&nested) {
+        for package in list(&profile.join("build")) {
+            let name = package.file_name().unwrap_or_default().to_string_lossy();
+            if let Some((name, _)) = name.rsplit_once('-') {
+                outputs.push((name.to_owned(), package.join("output")));
+            }
+            for build in list(&package) {
+                outputs.push((name.clone().into_owned(), build.join("run/stdout")));
+            }
+        }
+    }
+    outputs.retain(|(_, output)| output.is_file());
+    outputs
 }
 
 fn list(dir: &Path) -> Vec<PathBuf> {

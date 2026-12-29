@@ -1,6 +1,7 @@
 use std::{
+    ffi::OsStr,
     io::{self, IsTerminal as _, Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, ExitCode, ExitStatus, Stdio},
     sync::{Mutex, PoisonError},
     thread,
@@ -71,13 +72,26 @@ pub struct Outcome {
     pub captured: Vec<u8>,
 }
 
+/// Finds a program like the shells of Windows do. There, tools such as `npm` are scripts, and they only
+/// start with their full name.
+pub fn find_program(name: &str, path: &OsStr) -> Option<PathBuf> {
+    if name.contains(['/', '\\']) {
+        return None;
+    }
+    let files = std::env::split_paths(path)
+        .flat_map(|dir| ["exe", "cmd", "bat"].map(|kind| dir.join(format!("{name}.{kind}"))));
+    files.into_iter().find(|file| file.is_file())
+}
+
 /// Prepares a command line; `cargo` means the Cargo that started this plugin.
 pub fn command(line: &[String], dir: &Path) -> anyhow::Result<Command> {
     let (program, args) = line.split_first().context("empty command")?;
     let mut command = if program == "cargo" {
         Command::new(cargo())
     } else {
-        Command::new(program)
+        let path = std::env::var_os("PATH").filter(|_| cfg!(windows));
+        let found = path.and_then(|path| find_program(program, &path));
+        Command::new(found.unwrap_or_else(|| program.into()))
     };
     command.args(args).current_dir(dir);
     if io::stderr().is_terminal() && std::env::var_os("CARGO_TERM_COLOR").is_none() {

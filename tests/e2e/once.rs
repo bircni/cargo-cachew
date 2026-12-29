@@ -1,9 +1,15 @@
-//! Tasks without a package. They use a shell, so not on Windows.
-#![cfg(unix)]
+//! Tasks without a package.
 
 use std::fs;
 
 use crate::support::{Workspace, git, workspace};
+
+/// Copies the page, like a build of a web project would do.
+const BUILD_PAGE: &str = if cfg!(windows) {
+    r#"["cmd", "/c", "(if not exist dist mkdir dist) && copy page.txt dist && echo built"]"#
+} else {
+    r#"["sh", "-c", "mkdir -p dist && cp page.txt dist/ && echo built"]"#
+};
 
 /// `app` embeds a page that a task creates from `web/`.
 fn page_workspace() -> Workspace {
@@ -14,10 +20,9 @@ fn page_workspace() -> Workspace {
     workspace.write("web/node_modules/x", "1");
     let app = "fn main() { print!(\"{}\", include_str!(\"../../web/dist/page.txt\")); }\n";
     workspace.write("app/src/main.rs", app);
-    let script = "mkdir -p dist && cp page.txt dist/ && echo built";
     workspace.write(
         ".cachew.toml",
-        &format!("[tasks.web]\nonce = true\ncommand = [\"sh\", \"-c\", \"{script}\"]\ndir = \"web\"\noutputs = [\"web/dist\"]\n\n[packages.app.tasks.build]\ndepends-on = [\"web\"]\n"),
+        &format!("[tasks.web]\nonce = true\ncommand = {BUILD_PAGE}\ndir = \"web\"\noutputs = [\"web/dist\"]\n\n[packages.app.tasks.build]\ndepends-on = [\"web\"]\n"),
     );
     workspace
 }
@@ -136,4 +141,22 @@ fn changes_of_a_needed_task_affect_its_users() {
     assert_eq!(workspace.cachew(&affected).stdout, "");
     workspace.write("web/page.txt", "two");
     assert_eq!(workspace.cachew(&affected).stdout, "app\n");
+}
+
+/// Tools such as `npm` are scripts there.
+#[cfg(windows)]
+#[test]
+fn commands_can_be_scripts_on_windows() {
+    let workspace = workspace();
+    workspace.write("tools/web-tool.cmd", "@echo off\r\necho got %1\r\n");
+    workspace.write(
+        ".cachew.toml",
+        "[tasks.web]\nonce = true\ncommand = [\"web-tool\", \"build\"]\ndir = \"tools\"\n",
+    );
+    let old = std::env::var_os("PATH").unwrap_or_default();
+    let tools = [workspace.path().join("tools")];
+    let path = std::env::join_paths(tools.into_iter().chain(std::env::split_paths(&old))).unwrap();
+    let output = workspace.cachew_env(&["run", "web"], &[("PATH", path.to_str().unwrap())]);
+    output.assert_ok(&["1 ran"]);
+    assert!(output.stdout.contains("got build"), "{}", output.stdout);
 }

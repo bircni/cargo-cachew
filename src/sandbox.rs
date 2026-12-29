@@ -118,7 +118,6 @@ impl Sandbox {
     }
 
     /// Whether a file can be reported at all.
-    #[cfg_attr(windows, expect(dead_code, reason = "there is no sandbox"))]
     fn is_relevant(&self, file: &Path) -> bool {
         let Ok(relative) = file.strip_prefix(&self.root) else {
             return false;

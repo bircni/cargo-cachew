@@ -1,6 +1,9 @@
 use std::path::{Path, PathBuf};
 
-use crate::sandbox::{Access, Trace, watched_root};
+use crate::{
+    sandbox::{Access, Trace},
+    workspace::repository_folder,
+};
 
 fn read(traces: &[&str]) -> Access {
     let mut trace = Trace::default();
@@ -72,10 +75,10 @@ fn the_sandbox_watches_the_repository_but_not_the_home_folder() {
     let dir = tempfile::tempdir().unwrap();
     let workspace = dir.path().join("repo/src-tauri");
     std::fs::create_dir_all(&workspace).unwrap();
-    assert_eq!(watched_root(&workspace, None), workspace);
+    assert_eq!(repository_folder(&workspace, None), workspace);
     std::fs::create_dir_all(dir.path().join("repo/.git")).unwrap();
     let repository = dir.path().join("repo");
-    assert_eq!(watched_root(&workspace, None), repository);
-    assert_eq!(watched_root(&workspace, Some(dir.path())), repository);
-    assert_eq!(watched_root(&workspace, Some(&repository)), workspace);
+    assert_eq!(repository_folder(&workspace, None), repository);
+    assert_eq!(repository_folder(&workspace, Some(dir.path())), repository);
+    assert_eq!(repository_folder(&workspace, Some(&repository)), workspace);
 }

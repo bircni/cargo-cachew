@@ -64,12 +64,23 @@ pub struct S3Keys {
 }
 
 #[derive(Debug, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct TaskConfig {
-    /// Run once per package. Not needed to add arguments to a built-in task.
+    /// Run once per package, or with `once`. Not needed to add arguments to a built-in task.
     pub command: Option<Vec<String>>,
     /// Arguments that are always added.
     pub args: Vec<String>,
+    /// Tasks with `once` that have to run before.
+    pub depends_on: Vec<String>,
+    /// Run for the whole workspace instead of for each package. What follows needs this.
+    pub once: bool,
+    /// Where to run the command, relative to the workspace root like all paths here.
+    pub dir: Option<String>,
+    /// Globs, or folders with all files that git does not ignore. The default is `dir`.
+    pub inputs: Vec<String>,
+    pub env: Vec<String>,
+    /// Files and folders that the command creates. They are cached.
+    pub outputs: Vec<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -89,11 +100,13 @@ pub struct PackageConfig {
 
 /// Inputs that only count when a task runs for the package itself, and not for dependents.
 #[derive(Debug, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct TaskInputs {
     /// Globs relative to the package.
     pub inputs: Vec<String>,
     pub env: Vec<String>,
+    /// Tasks with `once` that have to run before.
+    pub depends_on: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]

@@ -13,8 +13,10 @@ use serde::{Deserialize, Serialize};
 use crate::{
     config::{FILE, LOCAL_FILE},
     included::{literal_includes, normalize, relative_path},
+    once,
     store::Local,
     summary::Reason,
+    task::Task,
     workspace::{Workspace, cargo_config_files},
 };
 
@@ -34,6 +36,9 @@ const COMPILED: &str = "compiled file:";
 
 /// Starts the labels of variables that only a build script knew about.
 const SCRIPT_ENV: &str = "build script variable:";
+
+/// Starts the labels of files that belong to a task without a package.
+const TASK_FILE: &str = "input file:";
 
 /// Tells variables apart from files in a list of late inputs.
 const ENV_PREFIX: &str = "env:";
@@ -233,28 +238,46 @@ impl Key {
     pub fn files(&self, root: &Path, folders: &BTreeMap<String, &Path>) -> BTreeSet<PathBuf> {
         self.inputs
             .keys()
+            .filter_map(|label| Self::file(label, root, folders))
+            .collect()
+    }
+
+    /// The file that a label stands for, if it does.
+    pub fn file(label: &str, root: &Path, folders: &BTreeMap<String, &Path>) -> Option<PathBuf> {
+        let mut prefixes = [INCLUDED, COMPILED, TASK_FILE].iter();
+        if let Some(file) = prefixes.find_map(|prefix| label.strip_prefix(prefix)) {
+            return Some(normalize(&root.join(file)));
+        }
+        let (owner, file) = label.split_once(':')?;
+        let path = match owner {
+            "manifest" => folders.get(file)?.join("Cargo.toml"),
+            "cargo-config" => cargo_config_files(root)
+                .into_iter()
+                .find_map(|(name, path)| (name == label).then_some(path))?,
+            "workspace" => root.join(file.strip_prefix("input:").unwrap_or(file)),
+            _ => folders
+                .get(owner)?
+                .join(file.strip_prefix("input:").unwrap_or(file)),
+        };
+        Some(normalize(&path))
+    }
+
+    /// The labels of all inputs that differ from an earlier key, each with a note.
+    pub fn differences(&self, previous: &Self) -> Vec<(String, &'static str)> {
+        let labels: BTreeSet<_> = self.inputs.keys().chain(previous.inputs.keys()).collect();
+        labels
+            .into_iter()
             .filter_map(|label| {
-                let included = label.strip_prefix(INCLUDED);
-                if let Some(file) = included.or_else(|| label.strip_prefix(COMPILED)) {
-                    return Some(root.join(file));
-                }
-                let (owner, file) = label.split_once(':')?;
-                if owner == "manifest" {
-                    return Some(folders.get(file)?.join("Cargo.toml"));
-                }
-                if owner == "cargo-config" {
-                    let files = cargo_config_files(root);
-                    return files
-                        .into_iter()
-                        .find_map(|(name, path)| (name == *label).then_some(path));
-                }
-                let dir = match owner {
-                    "workspace" => root,
-                    _ => folders.get(owner)?,
+                let note = match (previous.inputs.get(label), self.inputs.get(label)) {
+                    (None, _) => " (new)",
+                    // They are only known after a build.
+                    (_, None) if is_late(label) => return None,
+                    (_, None) => " (removed)",
+                    (old, new) if old != new => "",
+                    _ => return None,
                 };
-                Some(dir.join(file.strip_prefix("input:").unwrap_or(file)))
+                Some((label.clone(), note))
             })
-            .map(|file| normalize(&file))
             .collect()
     }
 
@@ -278,20 +301,11 @@ impl Key {
         let Some(previous) = previous else {
             return Reason::new("no earlier success to compare with");
         };
-        let labels: BTreeSet<_> = self.inputs.keys().chain(previous.inputs.keys()).collect();
-        let changes: Vec<_> = labels
+        let changes: Vec<_> = self
+            .differences(previous)
             .into_iter()
-            .filter_map(
-                |label| match (previous.inputs.get(label), self.inputs.get(label)) {
-                    (None, _) => Some(format!("{label} (new)")),
-                    // They are only known after a build.
-                    (_, None) if is_late(label) => None,
-                    (_, None) => Some(format!("{label} (removed)")),
-                    (old, new) => (old != new).then(|| label.clone()),
-                },
-            )
             // The previous key can come from a remote, so keep it from controlling the terminal.
-            .map(|label| label.replace(char::is_control, "?"))
+            .map(|(label, note)| format!("{label}{note}").replace(char::is_control, "?"))
             .collect();
         if changes.is_empty() {
             return Reason::new(SAME_INPUTS);
@@ -354,6 +368,78 @@ impl<'a> KeyBuilder<'a> {
         })
     }
 
+    /// The key of a task that runs once for the whole workspace.
+    pub fn once_key(&self, name: &str, command: &[String]) -> anyhow::Result<Key> {
+        let config = self.workspace.config.tasks.get(name);
+        let config = config.with_context(|| format!("the task `{name}` is not configured"))?;
+        let root = self.workspace.root();
+        let mut inputs = self.common.clone();
+        inputs.insert("command".to_owned(), hash(&command.join("\0")));
+        inputs.insert("outputs".to_owned(), hash(&config.outputs.join("\0")));
+        if let Some(dir) = &config.dir {
+            inputs.insert("dir".to_owned(), hash(dir));
+        }
+        add_env(&mut inputs, config.env.iter().map(String::as_str), &[]);
+        let outputs: Vec<_> = config
+            .outputs
+            .iter()
+            .map(|output| normalize(&root.join(output)))
+            .collect();
+        let patterns = if config.inputs.is_empty() {
+            config.dir.as_slice()
+        } else {
+            &config.inputs
+        };
+        for pattern in patterns {
+            let folder = normalize(&root.join(pattern));
+            let files = if folder.is_dir() {
+                self.list(&folder, true)?
+            } else {
+                matches(root, name, pattern)?
+            };
+            for file in files.iter().map(|file| normalize(file)) {
+                if file.is_file() && !outputs.iter().any(|output| file.starts_with(output)) {
+                    let label = format!("{TASK_FILE}{}", relative_path(&file, root));
+                    add_file(&mut inputs, label, &file)?;
+                }
+            }
+        }
+        self.add_needed(&mut inputs, name, None)?;
+        Ok(Key::new(inputs))
+    }
+
+    /// Adds the results of the tasks that a task depends on.
+    fn add_needed(
+        &self,
+        inputs: &mut BTreeMap<String, String>,
+        task: &str,
+        package: Option<&str>,
+    ) -> anyhow::Result<()> {
+        let config = &self.workspace.config;
+        for name in once::direct(config, task, package) {
+            let needed = Task::resolve(name, config, &[])?;
+            let settings = config.tasks.get(name);
+            let settings = settings.with_context(|| format!("no settings for `{name}`"))?;
+            // With the same outputs, it does not matter what they were made from.
+            let state = if settings.outputs.is_empty() {
+                self.once_key(name, &needed.command)?.hash
+            } else {
+                let mut files = BTreeMap::new();
+                for output in once::outputs(self.workspace, settings)? {
+                    if output.exists() {
+                        for file in once::files(self.workspace, &output)? {
+                            let label = relative_path(&file, self.workspace.root());
+                            add_file(&mut files, label, &file)?;
+                        }
+                    }
+                }
+                Key::new(files).hash
+            };
+            inputs.insert(format!("result of task {name}"), state);
+        }
+        Ok(())
+    }
+
     /// The key of a task for a package. `command` is what the task runs.
     pub fn key(&self, package: &Package, task: &str, command: &[String]) -> anyhow::Result<Key> {
         let mut inputs = self.common.clone();
@@ -374,6 +460,7 @@ impl<'a> KeyBuilder<'a> {
             add_env(&mut inputs, extra.env.iter().map(String::as_str), &[]);
             add_globs(&mut inputs, self.workspace, dir, &name, &extra.inputs)?;
         }
+        self.add_needed(&mut inputs, task, Some(package.name.as_str()))?;
         Ok(Key::new(inputs))
     }
 
@@ -477,6 +564,16 @@ impl<'a> KeyBuilder<'a> {
         dir: &Path,
         git_ignore: bool,
     ) -> anyhow::Result<BTreeMap<String, String>> {
+        let mut inputs = BTreeMap::new();
+        for file in self.list(dir, git_ignore)? {
+            let label = format!("{name}:{}", relative(&file, dir));
+            add_file(&mut inputs, label, &file)?;
+        }
+        Ok(inputs)
+    }
+
+    /// The files in a folder that can be inputs.
+    fn list(&self, dir: &Path, git_ignore: bool) -> anyhow::Result<Vec<PathBuf>> {
         let target = self.workspace.target_dir().to_owned();
         let cache = Local::path(&self.workspace.config, self.workspace.root())?;
         // Only the repository's own ignore rules count: personal ones would make machines disagree.
@@ -495,15 +592,14 @@ impl<'a> KeyBuilder<'a> {
                     && entry.file_name() != ".DS_Store"
             })
             .build();
-        let mut inputs = BTreeMap::new();
+        let mut files = Vec::new();
         for entry in walk {
-            let entry = entry.with_context(|| format!("failed to list the files of {name}"))?;
+            let entry = entry.with_context(|| format!("failed to list {}", dir.display()))?;
             if entry.file_type().is_some_and(|kind| kind.is_file()) {
-                let label = format!("{name}:{}", relative(entry.path(), dir));
-                add_file(&mut inputs, label, entry.path())?;
+                files.push(entry.into_path());
             }
         }
-        Ok(inputs)
+        Ok(files)
     }
 }
 

@@ -22,6 +22,8 @@ pub struct Task {
     pub group: Option<Group>,
     /// Whether test binaries are only built. A cached result would be of no use without them.
     pub no_run: bool,
+    /// Whether it runs for the whole workspace instead of for each package.
+    pub once: bool,
 }
 
 /// Flags that would change what is run in ways the cache key does not see.
@@ -89,6 +91,7 @@ impl Task {
         };
         Ok(Self {
             name: name.to_owned(),
+            once: settings.is_some_and(|task| task.once),
             no_run: group.is_some() && flags_contain(&extra, "--no-run"),
             extra,
             command,

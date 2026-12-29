@@ -10,7 +10,7 @@ use std::{
     process::Command,
 };
 
-use anyhow::{Context as _, ensure};
+use anyhow::ensure;
 use cargo_metadata::Package;
 use serde::{Deserialize, Serialize};
 
@@ -18,6 +18,7 @@ use crate::{
     config::{FILE, LOCAL_FILE},
     included::normalize,
     key::{Key, declared_inputs},
+    once,
     task::Task,
     workspace::Workspace,
 };
@@ -81,7 +82,7 @@ impl Sandbox {
             task.group.is_some() && !task.no_run,
             "--sandbox only works with the tasks `test` and `nextest`"
         );
-        let root = watched_root(workspace.root(), dirs::home_dir().as_deref());
+        let root = workspace.repository();
         let mut sandbox = Self {
             root: root.to_owned(),
             outputs: vec![
@@ -134,16 +135,6 @@ impl Sandbox {
                 .any(|other| name == *other)
             && !self.outputs.iter().any(|dir| file.starts_with(dir))
     }
-}
-
-/// The folder of the git repository around a workspace, because tests often use files next to it. A
-/// repository for the whole home folder is too large to watch.
-pub fn watched_root<'a>(workspace: &'a Path, home: Option<&Path>) -> &'a Path {
-    workspace
-        .ancestors()
-        .find(|dir| dir.join(".git").exists())
-        .filter(|dir| home.is_none_or(|home| !home.starts_with(dir)))
-        .unwrap_or(workspace)
 }
 
 /// Whether a tool such as Cargo marked this folder as its cache, for example the target directory
@@ -417,14 +408,7 @@ pub fn undeclared(
     task: &str,
     workspace: &Workspace,
 ) -> anyhow::Result<Access> {
-    let mut folders = BTreeMap::new();
-    for package in &workspace.metadata.packages {
-        if package.source.is_none() {
-            let dir = package.manifest_path.as_std_path().parent();
-            let dir = dir.context("manifest has no parent directory")?;
-            folders.insert(workspace.label(package), dir);
-        }
-    }
+    let folders = workspace.local_folders()?;
     let mut known = key.files(workspace.root(), &folders);
     // Files can be in the key under the name of a link to them.
     let targets: Vec<_> = known
@@ -432,13 +416,18 @@ pub fn undeclared(
         .filter_map(|file| file.canonicalize().ok())
         .collect();
     known.extend(targets);
-    // Everything in the folders that build scripts watch.
-    let watched: Vec<_> = key
+    // Everything in the folders that build scripts watch, and what earlier tasks create.
+    let mut watched: Vec<_> = key
         .compiled()
         .iter()
         .filter(|path| path.ends_with('/'))
         .map(|path| normalize(&workspace.root().join(path)))
         .collect();
+    for name in once::direct(&workspace.config, task, Some(package.name.as_str())) {
+        if let Some(task) = workspace.config.tasks.get(name) {
+            watched.extend(once::outputs(workspace, task)?);
+        }
+    }
     let is_watched = |path: &PathBuf| watched.iter().any(|dir| path.starts_with(dir));
     for paths in [&mut access.used, &mut access.missing, &mut access.listed] {
         paths.retain(|path| !is_watched(path));

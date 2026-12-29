@@ -1,6 +1,6 @@
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs,
     path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime},
@@ -26,6 +26,8 @@ use crate::{
     workspace::{Workspace, hook_conflict},
 };
 
+mod once;
+
 /// Runs the requested tasks and returns whether all of them succeeded.
 pub fn run(args: &RunArgs) -> anyhow::Result<bool> {
     ensure!(
@@ -41,12 +43,8 @@ pub fn run(args: &RunArgs) -> anyhow::Result<bool> {
     if tasks.iter().any(Task::uses_nextest) {
         workspace = Workspace::load(true)?;
     }
-    let runner = Runner {
-        args,
-        workspace: &workspace,
-        store: Store::new(&workspace.config, workspace.root())?,
-        report: RefCell::default(),
-    };
+    let store = Store::new(&workspace.config, workspace.root())?;
+    let runner = Runner::new(args, &workspace, store);
     let packages = workspace.select(&args.package, &args.exclude)?;
 
     if args.dry_run {
@@ -56,22 +54,35 @@ pub fn run(args: &RunArgs) -> anyhow::Result<bool> {
     }
 
     if args.sandbox {
-        for task in &tasks {
-            Sandbox::new(&workspace, task)?;
-        }
-        ensure!(
-            runner.can_group(),
-            "--sandbox does not work with a custom runner or rustdoc"
-        );
+        runner.check_sandbox(&tasks)?;
     }
 
     let mut summary = Summary::default();
     for task in &tasks {
+        if task.once {
+            runner.run_once(task, &mut summary)?;
+            continue;
+        }
+        let group = task.group.filter(|_| runner.can_group());
+        let names: Vec<_> = packages
+            .iter()
+            .map(|package| package.name.as_str())
+            .collect();
+        if names.is_empty() {
+            continue;
+        }
+        if let Some(failed) = runner.run_needed(task, &names, &mut summary)? {
+            summary.fail(format!(
+                "{} (did not run, because it needs {failed})",
+                task.name
+            ));
+            continue;
+        }
         if task.group == Some(Group::Nextest) {
             let report = Report::find(workspace.root(), &task.extra);
             runner.report.replace(report);
         }
-        match task.group.filter(|_| runner.can_group()) {
+        match group {
             Some(group) if args.isolated => {
                 for &package in &packages {
                     runner.run_group(task, group, &[package], &mut summary)?;
@@ -120,11 +131,36 @@ struct Runner<'a> {
     store: Store,
     /// The `JUnit` report of the current task, if nextest writes one.
     report: RefCell<Option<Report>>,
+    /// The commands of tasks without a package that have run, and whether they succeeded.
+    done: RefCell<HashMap<Vec<String>, bool>>,
+}
+
+impl<'r> Runner<'r> {
+    fn new(args: &'r RunArgs, workspace: &'r Workspace, store: Store) -> Self {
+        Self {
+            args,
+            workspace,
+            store,
+            report: RefCell::default(),
+            done: RefCell::default(),
+        }
+    }
 }
 
 impl Runner<'_> {
     const fn ignores_results(&self) -> bool {
         self.args.force || self.args.sandbox
+    }
+
+    fn check_sandbox(&self, tasks: &[Task]) -> anyhow::Result<()> {
+        for task in tasks {
+            Sandbox::new(self.workspace, task)?;
+        }
+        ensure!(
+            self.can_group(),
+            "--sandbox does not work with a custom runner or rustdoc"
+        );
+        Ok(())
     }
 
     fn can_group(&self) -> bool {
@@ -266,7 +302,7 @@ impl Runner<'_> {
             let mut entry = Entry::new(key.hash.clone(), duration, log, Vec::new());
             entry.created = oldest.unwrap_or(entry.created);
             entry.junit = suites_of(suites.as_ref(), package);
-            self.save(task, package, &key, &entry);
+            self.save(task, package.name.as_str(), &key, &entry);
         }
         Ok(())
     }
@@ -403,7 +439,7 @@ impl Runner<'_> {
         };
         let mut entry = Entry::new(hash, duration, outcome.log, files);
         entry.junit = suites_of(suites.as_ref(), package);
-        self.save(task, package, &key, &entry);
+        self.save(task, package.name.as_str(), &key, &entry);
         Ok(())
     }
 
@@ -504,7 +540,7 @@ impl Runner<'_> {
             eprintln!("cachew: verify {label}");
             summary.start(label, Reason::new("verifying the cached result"));
         } else {
-            let reason = self.reason(task, package, key);
+            let reason = self.reason(task, package.name.as_str(), key);
             eprintln!("cachew: run {label} ({})", reason.short());
             summary.start(label, reason);
         }
@@ -572,7 +608,7 @@ impl Runner<'_> {
         Ok(())
     }
 
-    fn save(&self, task: &Task, package: &Package, key: &Key, entry: &Entry) {
+    fn save(&self, task: &Task, package: &str, key: &Key, entry: &Entry) {
         self.store.put(entry);
         let included = key.compiled();
         if !included.is_empty() {
@@ -580,8 +616,7 @@ impl Runner<'_> {
         }
         self.remember(task, package, key);
         let project = self.workspace.project();
-        self.store
-            .share_last(&project, &package.name, &task.name, key);
+        self.store.share_last(&project, package, &task.name, key);
     }
 
     fn key(&self, task: &Task, package: &Package, command: &[String]) -> anyhow::Result<Key> {
@@ -602,11 +637,11 @@ impl Runner<'_> {
         if !self.args.no_replay {
             entry.log.replay()?;
         }
-        self.remember(task, package, key);
+        self.remember(task, package.name.as_str(), key);
         Ok(())
     }
 
-    fn reason(&self, task: &Task, package: &Package, key: Option<&Key>) -> Reason {
+    fn reason(&self, task: &Task, package: &str, key: Option<&Key>) -> Reason {
         let Some(key) = key else {
             return Reason::new(if task.no_run {
                 "--no-run is not cached"
@@ -620,7 +655,7 @@ impl Runner<'_> {
         if self.args.sandbox {
             return Reason::new("in the sandbox");
         }
-        let (package, task) = (&package.name, &task.name);
+        let task = &task.name;
         let last = self
             .store
             .local()
@@ -636,8 +671,8 @@ impl Runner<'_> {
         reason
     }
 
-    fn remember(&self, task: &Task, package: &Package, key: &Key) {
-        let name = last_name(self.workspace.root().display(), &package.name, &task.name);
+    fn remember(&self, task: &Task, package: &str, key: &Key) {
+        let name = last_name(self.workspace.root().display(), package, &task.name);
         if let Err(error) = self.store.local().set_last(&name, key) {
             eprintln!("warning: could not write to the local cache: {error:#}");
         }

@@ -3,6 +3,7 @@
 mod config;
 mod inputs;
 mod nextest;
+mod once;
 mod own_repository;
 mod remote;
 mod reports;

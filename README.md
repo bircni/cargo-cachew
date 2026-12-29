@@ -165,6 +165,30 @@ endpoint = "https://minio.example.com"
 `.cachew.local.toml` is for your machine and belongs in `.gitignore`. It can only have `[cache]`
 and `[s3]`, and overrides the shared file. Environment variables override both.
 
+## Tasks that others depend on
+
+A task with `once = true` runs for the whole workspace instead of for each package. Others can depend
+on it, for example a Tauri app on its web page:
+
+```toml
+[tasks.web]
+command = ["bun", "run", "build"]
+once = true
+dir = "../web"                    # relative to the workspace root, like the other paths
+outputs = ["../web/dist"]         # cached and restored
+
+[packages.app.tasks.build]
+depends-on = ["web"]
+```
+
+`cargo cachew run build` then builds the page first if anything in `../web` has changed that git does
+not ignore, and the app only if the page is different. `inputs` replaces `dir` as the list of
+inputs, and `env` adds variables. `depends-on` can also be set for a task in general, such as in
+`[tasks.build]`. Packages that depend on `app` do not inherit it.
+
+**On a hit, the folders in `outputs` are replaced**: files that are not part of the result are
+deleted. cachew refuses outputs that contain files tracked by git.
+
 ## Caching single tests
 
 By default, a change in a package runs all of its tests again. With `test-cases = true` and the

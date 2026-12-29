@@ -14,6 +14,7 @@ mod test_hook;
 mod test_included;
 mod test_key;
 mod test_local;
+mod test_once;
 mod test_sandbox;
 mod test_summary;
 mod test_task;

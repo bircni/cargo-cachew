@@ -67,7 +67,10 @@ hit unless you pass `--no-replay`.
 
 - all files of the package and of the local packages it depends on, except those ignored by git
 - names, versions and sources of all other dependencies
-- the workspace `Cargo.toml`, `.cargo/config.toml` files, and toolchain, clippy, rustfmt and
+- from the workspace `Cargo.toml`: profiles, patches and other settings for all packages, and what a
+  package or its local dependencies inherit with `workspace = true`. The whole file counts for custom
+  tasks, and for packages whose code mentions `Cargo.toml` or runs Cargo
+- `.cargo/config.toml` files, and toolchain, clippy, rustfmt and
   nextest settings
 - versions of rustc, Cargo and nextest
 - files outside the package, or ignored by git, that `include_str!`, `include_bytes!` or `include!`
@@ -206,7 +209,8 @@ that are not committed, but needs no earlier results. In CI, fetch enough histor
 `--json` for a job matrix. The default for `--base` is `origin/HEAD`.
 
 `run <task> --affected` skips the other packages, and assumes that they pass on the base. As `test`
-and `nextest` build all packages together, a changed `Cargo.toml` affects all of them there.
+and `nextest` build all packages together, a changed `Cargo.toml` of a package or a new
+dependency version affects all of them there.
 Inputs that git does not know cannot be compared, such as generated files that it ignores.
 
 ## Caching single tests

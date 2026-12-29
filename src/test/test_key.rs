@@ -65,3 +65,14 @@ fn https_and_ssh_remotes_are_the_same_project() {
     }
     assert_eq!(repository(""), None);
 }
+
+#[test]
+fn finds_the_setting_for_warnings() {
+    use crate::key::sets_warnings;
+    assert!(sets_warnings("[build]\nwarnings = \"deny\"\n"));
+    assert!(sets_warnings("build.warnings = \"deny\"\n"));
+    assert!(!sets_warnings(
+        "[alias]\nlint = [\"clippy\", \"--config\", \"build.warnings='deny'\"]\n"
+    ));
+    assert!(sets_warnings("warnings but not valid"));
+}

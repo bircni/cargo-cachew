@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     config::{FILE, LOCAL_FILE},
+    entry::Artifact,
     included::{literal_includes, normalize, relative_path},
     once,
     store::Local,
@@ -39,6 +40,9 @@ const SCRIPT_ENV: &str = "build script variable:";
 
 /// Starts the labels of files that belong to a task without a package.
 const TASK_FILE: &str = "input file:";
+
+/// Starts the labels of what tasks without a package have created.
+const RESULT: &str = "result of task ";
 
 /// Tells variables apart from files in a list of late inputs.
 const ENV_PREFIX: &str = "env:";
@@ -147,6 +151,16 @@ impl Key {
         let mut inputs = self.inputs.clone();
         inputs.retain(|label, _| !is_compiled(label));
         Self::new(inputs).hash
+    }
+
+    /// The outputs of tasks without a package that the key covers as a whole.
+    pub fn created(&self, workspace: &Workspace) -> Vec<PathBuf> {
+        let names = self.inputs.keys();
+        names
+            .filter_map(|label| workspace.config.tasks.get(label.strip_prefix(RESULT)?))
+            .flat_map(|task| &task.outputs)
+            .map(|output| normalize(&workspace.root().join(output)))
+            .collect()
     }
 
     pub fn has(&self, label: &str) -> bool {
@@ -331,6 +345,8 @@ pub struct KeyBuilder<'a> {
     packages: RefCell<HashMap<PackageId, BTreeMap<String, String>>>,
     /// Whether to look at what the tasks before use, and not at what they created.
     ignore_outputs: bool,
+    /// The state of the outputs of tasks, if it is not the one on disk.
+    results: BTreeMap<String, String>,
 }
 
 impl<'a> KeyBuilder<'a> {
@@ -374,6 +390,18 @@ impl<'a> KeyBuilder<'a> {
             common,
             packages: RefCell::default(),
             ignore_outputs: false,
+            results: BTreeMap::new(),
+        })
+    }
+
+    /// For a run that changes nothing, given what the tasks before would have created.
+    pub fn with_results(
+        workspace: &'a Workspace,
+        results: BTreeMap<String, String>,
+    ) -> anyhow::Result<Self> {
+        Ok(Self {
+            results,
+            ..Self::new(workspace)?
         })
     }
 
@@ -440,19 +468,18 @@ impl<'a> KeyBuilder<'a> {
             // With the same outputs, it does not matter what they were made from.
             let state = if self.ignore_outputs || settings.outputs.is_empty() {
                 self.once_key(name, &needed.command)?.hash
+            } else if let Some(state) = self.results.get(name) {
+                state.clone()
             } else {
-                let mut files = BTreeMap::new();
+                let mut files = Vec::new();
                 for output in once::outputs(self.workspace, settings)? {
                     if output.exists() {
-                        for file in once::files(self.workspace, &output)? {
-                            let label = relative_path(&file, self.workspace.root());
-                            add_file(&mut files, label, &file)?;
-                        }
+                        files.extend(once::read(self.workspace, &output)?);
                     }
                 }
-                Key::new(files).hash
+                hash_artifacts(&files)
             };
-            inputs.insert(format!("result of task {name}"), state);
+            inputs.insert(format!("{RESULT}{name}"), state);
         }
         Ok(())
     }
@@ -478,6 +505,15 @@ impl<'a> KeyBuilder<'a> {
             add_globs(&mut inputs, self.workspace, dir, &name, &extra.inputs)?;
         }
         self.add_needed(&mut inputs, task, Some(package.name.as_str()))?;
+        // What the tasks before create is in the key already, and may not exist yet.
+        let created = Key::new(inputs.clone()).created(self.workspace);
+        let root = self.workspace.root();
+        inputs.retain(|label, _| {
+            let file = label
+                .strip_prefix(INCLUDED)
+                .map(|file| normalize(&root.join(file)));
+            file.is_none_or(|file| !created.iter().any(|output| file.starts_with(output)))
+        });
         Ok(Key::new(inputs))
     }
 
@@ -654,6 +690,15 @@ pub fn folder_files(workspace: &Workspace, dir: &Path) -> anyhow::Result<BTreeSe
         }
     }
     Ok(files)
+}
+
+/// Stands for the outputs of a task.
+pub fn hash_artifacts(files: &[Artifact]) -> String {
+    let files = files.iter().map(|file| {
+        let hash = blake3::hash(&file.data).to_hex().to_string();
+        (file.path.clone(), format!("{hash} {}", file.executable))
+    });
+    Key::new(files.collect()).hash
 }
 
 fn hash_folder(workspace: &Workspace, dir: &Path) -> anyhow::Result<String> {

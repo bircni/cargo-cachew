@@ -130,6 +130,8 @@ impl<'a> Included<'a> {
                 file.starts_with(dir) && key.has(&format!("{label}:{}", relative(file, dir)))
             })
         };
+        let created = key.created(self.workspace);
+        let is_created = |file: &Path| created.iter().any(|output| file.starts_with(output));
         let is_output = |file: &Path| {
             [self.workspace.target_dir(), self.workspace.build_dir()]
                 .iter()
@@ -140,7 +142,7 @@ impl<'a> Included<'a> {
             .filter_map(|(package, ..)| self.files.get(&package.id));
         let mut missing: BTreeSet<_> = files
             .flatten()
-            .filter(|file| !is_output(file) && !is_known(file))
+            .filter(|file| !is_output(file) && !is_created(file) && !is_known(file))
             .map(|file| relative_path(file, self.workspace.root()))
             .filter(|file| !key.includes(file))
             .collect();
@@ -156,7 +158,7 @@ impl<'a> Included<'a> {
             );
             for path in &watched.paths {
                 let path = normalize(&dir.join(path));
-                if !self.can_watch(&path) {
+                if !self.can_watch(&path) || is_created(&path) {
                     continue;
                 }
                 let mut name = relative_path(&path, self.workspace.root());

@@ -5,8 +5,8 @@ use anyhow::{Context as _, ensure};
 use super::Runner;
 use crate::{
     cli::{RunArgs, WhyArgs},
-    key::KeyBuilder,
     store::Store,
+    summary::Summary,
     task::Task,
     workspace::Workspace,
 };
@@ -30,7 +30,10 @@ pub fn why(args: &WhyArgs) -> anyhow::Result<bool> {
     let store = Store::new(&workspace.config, workspace.root())?;
     let runner = Runner::new(&run, &workspace, store);
     let packages = workspace.select(&args.package, &args.exclude)?;
-    let keys = KeyBuilder::new(&workspace)?;
+    let mut needed = Summary::default();
+    let names: Vec<_> = args.name.as_deref().into_iter().collect();
+    runner.run_needed(&task, &names, &mut needed)?;
+    let keys = runner.keys()?;
 
     let (label, name, key, hit) = if task.once {
         ensure!(

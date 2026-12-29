@@ -136,19 +136,22 @@ pub fn collect(workspace: &Workspace, outputs: &[PathBuf]) -> anyhow::Result<Vec
     let mut artifacts = Vec::new();
     for output in outputs {
         ensure!(output.exists(), "it did not create {}", output.display());
-        for file in files(workspace, output)? {
-            artifacts.push(artifact(&file, workspace.repository())?);
-        }
+        artifacts.extend(read(workspace, output)?);
     }
     Ok(artifacts)
 }
 
-pub fn files(workspace: &Workspace, output: &Path) -> anyhow::Result<BTreeSet<PathBuf>> {
-    if output.is_dir() {
-        folder_files(workspace, output)
+/// Reads one output, which is a file or a folder.
+pub fn read(workspace: &Workspace, output: &Path) -> anyhow::Result<Vec<Artifact>> {
+    let files = if output.is_dir() {
+        folder_files(workspace, output)?
     } else {
-        Ok(BTreeSet::from([output.to_owned()]))
-    }
+        BTreeSet::from([output.to_owned()])
+    };
+    let files = files.iter();
+    files
+        .map(|file| artifact(file, workspace.repository()))
+        .collect()
 }
 
 /// Puts the outputs of an earlier run back, and removes what other runs left there.

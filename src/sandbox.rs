@@ -1,4 +1,4 @@
-//! Finds files of the workspace that tests use although they are not part of the key.
+//! Finds files of the repository that tests use although they are not part of the key.
 //!
 //! On Linux, `strace` lists what a test and the programs that it starts ask for. On macOS, that
 //! would need root. There, the access times of all files are set back before a test binary starts,
@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     config::{FILE, LOCAL_FILE},
+    included::normalize,
     key::{Key, declared_inputs},
     task::Task,
     workspace::Workspace,
@@ -27,6 +28,7 @@ const MAX_FILES: usize = 10;
 /// What the test hooks need to watch tests.
 #[derive(Serialize, Deserialize)]
 pub struct Sandbox {
+    /// The repository, or the workspace if there is none.
     root: PathBuf,
     /// Folders with build outputs.
     outputs: Vec<PathBuf>,
@@ -37,7 +39,7 @@ pub struct Sandbox {
     folders: Vec<PathBuf>,
 }
 
-/// The files of the workspace that a test used.
+/// The files of the repository that a test used.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Access {
     pub used: BTreeSet<PathBuf>,
@@ -79,14 +81,15 @@ impl Sandbox {
             task.group.is_some() && !task.no_run,
             "--sandbox only works with the tasks `test` and `nextest`"
         );
+        let root = watched_root(workspace.root(), dirs::home_dir().as_deref());
         let mut sandbox = Self {
-            root: workspace.root().to_owned(),
+            root: root.to_owned(),
             outputs: vec![
                 workspace.target_dir().to_owned(),
                 workspace.build_dir().to_owned(),
             ],
             files: Vec::new(),
-            folders: vec![workspace.root().to_owned()],
+            folders: vec![root.to_owned()],
         };
         Self::check(task)?;
         let mut next = 0;
@@ -98,7 +101,7 @@ impl Sandbox {
                 let Ok(kind) = entry.file_type() else {
                     continue;
                 };
-                if kind.is_dir() && sandbox.is_relevant(&path) {
+                if kind.is_dir() && sandbox.is_relevant(&path) && !is_cache(&path) {
                     sandbox.folders.push(path);
                 } else if kind.is_file() && sandbox.is_relevant(&path) {
                     sandbox.files.push(path);
@@ -131,6 +134,22 @@ impl Sandbox {
                 .any(|other| name == *other)
             && !self.outputs.iter().any(|dir| file.starts_with(dir))
     }
+}
+
+/// The folder of the git repository around a workspace, because tests often use files next to it. A
+/// repository for the whole home folder is too large to watch.
+pub fn watched_root<'a>(workspace: &'a Path, home: Option<&Path>) -> &'a Path {
+    workspace
+        .ancestors()
+        .find(|dir| dir.join(".git").exists())
+        .filter(|dir| home.is_none_or(|home| !home.starts_with(dir)))
+        .unwrap_or(workspace)
+}
+
+/// Whether a tool such as Cargo marked this folder as its cache, for example the target directory
+/// of another workspace.
+fn is_cache(dir: &Path) -> bool {
+    dir.join("CACHEDIR.TAG").is_file()
 }
 
 #[cfg(target_os = "linux")]
@@ -176,7 +195,10 @@ impl Sandbox {
         }
         let mut access = trace.access;
         for paths in [&mut access.used, &mut access.missing, &mut access.listed] {
-            paths.retain(|path| self.is_relevant(path));
+            paths.retain(|path| {
+                let mut dirs = path.ancestors().take_while(|dir| *dir != self.root);
+                self.is_relevant(path) && !dirs.any(is_cache)
+            });
         }
         Ok((result, access))
     }
@@ -335,9 +357,7 @@ fn paths(args: &str, cwd: &mut PathBuf) -> Vec<PathBuf> {
             base = Some(folder);
         } else if !text.is_empty() {
             let base = base.take();
-            paths.push(crate::included::normalize(
-                &base.as_ref().unwrap_or(cwd).join(text),
-            ));
+            paths.push(normalize(&base.as_ref().unwrap_or(cwd).join(text)));
         }
         // What follows are the arguments of a program or the details of a file.
         if after.starts_with(", [") || after.contains(", {") && !is_folder {
@@ -412,6 +432,17 @@ pub fn undeclared(
         .filter_map(|file| file.canonicalize().ok())
         .collect();
     known.extend(targets);
+    // Everything in the folders that build scripts watch.
+    let watched: Vec<_> = key
+        .compiled()
+        .iter()
+        .filter(|path| path.ends_with('/'))
+        .map(|path| normalize(&workspace.root().join(path)))
+        .collect();
+    let is_watched = |path: &PathBuf| watched.iter().any(|dir| path.starts_with(dir));
+    for paths in [&mut access.used, &mut access.missing, &mut access.listed] {
+        paths.retain(|path| !is_watched(path));
+    }
     access.used.retain(|file| !known.contains(file));
 
     let mut own: Vec<&Path> = Vec::new();

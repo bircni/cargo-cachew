@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use crate::included::{literal_includes, relative_path, sources};
+use crate::included::{Watched, literal_includes, relative_path, sources};
 
 #[test]
 fn reads_the_sources_in_dep_info() {
@@ -35,4 +35,12 @@ fn paths_are_relative_to_the_checkout() {
     assert_eq!(relative("/x/ws/a/b", "/x/ws"), "a/b");
     assert_eq!(relative("/x/shared.json", "/x/ws"), "../shared.json");
     assert_eq!(relative("/x/y/a", "/x/ws/deep"), "../../y/a");
+}
+
+#[test]
+fn reads_what_build_scripts_watch() {
+    let mut watched = Watched::default();
+    watched.read("cargo::rerun-if-changed=../a b.txt\ncargo:rerun-if-changed=c\r\nnoise\ncargo::rerun-if-env-changed=X\ncargo::rustc-env=Y=rerun-if-changed=z\nrerun-if-changed=d\n");
+    assert_eq!(Vec::from_iter(watched.paths), ["../a b.txt", "c"]);
+    assert_eq!(Vec::from_iter(watched.variables), ["X"]);
 }

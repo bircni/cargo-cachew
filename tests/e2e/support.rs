@@ -92,7 +92,9 @@ impl Workspace {
     pub fn cachew_env(&self, args: &[&str], env: &[(&str, &str)]) -> Output {
         let mut command = Command::new(env!("CARGO_BIN_EXE_cargo-cachew"));
         for (name, _) in std::env::vars_os() {
-            if name.to_string_lossy().starts_with("CACHEW_") {
+            let name_text = name.to_string_lossy();
+            // The latter are inputs, and some tests set them to see a change.
+            if name_text.starts_with("CACHEW_") || name_text.starts_with("RUST_TEST_") {
                 command.env_remove(name);
             }
         }

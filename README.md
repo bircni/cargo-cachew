@@ -67,11 +67,13 @@ hit unless you pass `--no-replay`.
 - files outside the package, or ignored by git, that `include_str!`, `include_bytes!` or `include!`
   add to it or to its local dependencies. Paths in quotes are read from the source code, and others,
   such as `concat!(...)`, from what the compiler reports after a build
+- files, folders and variables that build scripts of the package or of its local dependencies name
+  with `cargo::rerun-if-changed` and `cargo::rerun-if-env-changed`, except for files in `.git`
 - the command, and variables such as `RUSTFLAGS`, `CARGO_PROFILE_*` and `CC`
 
 **Anything else has to be declared**, or a cached success can be wrong. Typical cases are files
-outside the package or ignored by git that tests or build scripts read while they run, and
-variables read by tests, build scripts or `env!`:
+outside the package or ignored by git that tests read while they run, or that build scripts read
+without telling Cargo, and variables read by tests or `env!`:
 
 ```toml
 # .cachew.toml
@@ -118,9 +120,10 @@ inputs = [
 ]
 ```
 
-With `--sandbox`, all tests run while cachew watches which files of the workspace they use. It fails if
-any of them are not part of the key, and does not cache those packages. It is slower than a normal
-run, so use it after adding tests or in a nightly CI job. It does not block access to anything.
+With `--sandbox`, all tests run while cachew watches which files of the git repository they use, or
+of the workspace if there is no repository. It fails if any of them are not part of the key, and does
+not cache those packages. It is slower than a normal run, so use it after adding tests or in a
+nightly CI job. It does not block access to anything.
 
 - On Linux it needs `strace`, and also covers programs that the tests start and files that they
   looked for in vain, except in doctests.
@@ -130,7 +133,8 @@ run, so use it after adding tests or in a nightly CI job. It does not block acce
   `fs::copy`, because macOS does not read them for that. Use Linux where you can.
 - A test that finds a folder with `read_dir` depends on its list of files, so the suggestion is
   `folder/*`. That adds the files in it and the names of its subfolders to the key.
-- It does not see environment variables, files outside of the workspace, or what build scripts read.
+- It does not see environment variables, files outside of the repository, or what build
+  scripts read.
 
 ## Configuration
 

@@ -466,3 +466,32 @@ fn inputs_of_one_task_are_not_inherited() {
         .cachew_env(&test, &[("MY_VAR", "1")])
         .assert_ok(&["2 cached, 1 ran", "run test core (changed: env:MY_VAR"]);
 }
+
+#[test]
+fn what_build_scripts_watch_counts() {
+    let workspace = workspace();
+    let script = "fn main() {\n    println!(\"cargo::rerun-if-changed=../version.txt\");\n    println!(\"cargo::rerun-if-changed=../assets\");\n    println!(\"cargo::rerun-if-changed=../.git/HEAD\");\n    println!(\"cargo::rerun-if-changed=src\");\n    println!(\"cargo::rerun-if-env-changed=MY_VERSION\");\n    let file = std::fs::read_to_string(\"../version.txt\").unwrap();\n    println!(\"cargo::rustc-env=SHOWN={}\", std::env::var(\"MY_VERSION\").unwrap_or(file));\n}\n";
+    workspace.write("core/build.rs", script);
+    workspace.write("version.txt", "1");
+    workspace.write("assets/a.txt", "1");
+    workspace.write(".git/HEAD", "1");
+    // Only the dependent, so that it has to learn about the build script of another package.
+    let run = ["run", "build", "-p", "app"];
+    workspace.cachew(&run).assert_ok(&["1 ran"]);
+    workspace.cachew(&run).assert_ok(&["1 cached"]);
+    workspace
+        .cachew_env(&run, &[("MY_VERSION", "2")])
+        .assert_ok(&["1 ran", "changed: build script variable:MY_VERSION"]);
+    workspace.cachew(&run).assert_ok(&["1 cached"]);
+    workspace.write("version.txt", "2");
+    workspace
+        .cachew(&run)
+        .assert_ok(&["1 ran", "changed: compiled file:version.txt"]);
+    workspace.write("assets/new.txt", "1");
+    workspace
+        .cachew(&run)
+        .assert_ok(&["1 ran", "changed: compiled file:assets/"]);
+    // Otherwise, every commit would run everything again.
+    workspace.write(".git/HEAD", "2");
+    workspace.cachew(&run).assert_ok(&["1 cached"]);
+}

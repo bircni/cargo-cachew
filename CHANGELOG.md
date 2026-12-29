@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
+## [0.3.0](https://github.com/bircni/cargo-cachew/compare/0.2.0..0.3.0) - 2026-12-29
+
+### Bug Fixes
+
+- count what build scripts watch, and check the whole repository in the sandbox (#2) - ([9248d7b](https://github.com/bircni/cargo-cachew/commit/9248d7bc077c8884ded79d169e30d9bdf10d247b)) - bircni
+- make affected and tools such as npm work on Windows, and check platforms before a release (#6) - ([4436679](https://github.com/bircni/cargo-cachew/commit/4436679388e80d782b54b46bc2724eebe97247d8)) - bircni
+
+### Features
+
+- add task dependencies, affected, why and --sandbox --write (#3) - ([29d256c](https://github.com/bircni/cargo-cachew/commit/29d256cdbaa26e1c5849f6e5dafe0add7a51ce3c)) - bircni
+- only count the parts of the workspace Cargo.toml that a package uses (#4) - ([2108562](https://github.com/bircni/cargo-cachew/commit/2108562751ad807dd132d8fd22af58db684790fd)) - bircni
+
 ## [0.2.0](https://github.com/bircni/cargo-cachew/compare/0.1.0..0.2.0) - 2026-12-28
 
 ### Bug Fixes

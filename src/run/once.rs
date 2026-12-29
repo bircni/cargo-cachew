@@ -6,7 +6,7 @@ use super::Runner;
 use crate::{
     entry::Entry,
     exec,
-    key::KeyBuilder,
+    key::hash_artifacts,
     once,
     summary::{Reason, State, Summary},
     task::Task,
@@ -48,7 +48,7 @@ impl Runner<'_> {
         let config = self.workspace.config.tasks.get(label);
         let config = config.context("the task has no configuration")?;
         let outputs = once::outputs(self.workspace, config)?;
-        let key = KeyBuilder::new(self.workspace)?.once_key(label, &task.command)?;
+        let key = self.keys()?.once_key(label, &task.command)?;
         let hit = if self.ignores_results() {
             None
         } else {
@@ -57,7 +57,10 @@ impl Runner<'_> {
         let success = match hit {
             Some(entry) if !self.args.verify => {
                 eprintln!("cachew: cached {label}");
-                if !self.args.dry_run {
+                if self.args.dry_run {
+                    let state = hash_artifacts(&entry.files);
+                    self.results.borrow_mut().insert(label.to_owned(), state);
+                } else {
                     once::restore(self.workspace, &outputs, &entry)?;
                     if !self.args.no_replay {
                         entry.log.replay()?;
@@ -76,6 +79,9 @@ impl Runner<'_> {
                 eprintln!("cachew: run {label} ({})", reason.short());
                 summary.start(label, reason);
                 if self.args.dry_run {
+                    // Nobody knows what it would create.
+                    let state = "unknown".to_owned();
+                    self.results.borrow_mut().insert(label.to_owned(), state);
                     true
                 } else {
                     let dir = config.dir.as_deref().unwrap_or_default();
@@ -90,8 +96,7 @@ impl Runner<'_> {
                     };
                     summary.finish(label, state, start.elapsed());
                     if success {
-                        let now =
-                            KeyBuilder::new(self.workspace)?.once_key(label, &task.command)?;
+                        let now = self.keys()?.once_key(label, &task.command)?;
                         if now == key {
                             let files = once::collect(self.workspace, &outputs)
                                 .with_context(|| format!("the task `{label}` is incomplete"))?;

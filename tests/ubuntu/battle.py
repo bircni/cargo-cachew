@@ -38,8 +38,25 @@ inputs = ["../../docs/*.md", "../../reference-data/**/*"]
 inputs = ["../../docs/*.md", "../../reference-data/**/*"]
 """
 LEAF = "#[test] fn t() {}\n"
+ROOT = (template / "Cargo.toml").read_text()
+
+
+def leaf(name, extra=""):
+    """A manifest that can inherit from the one of the workspace."""
+    return f'[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "2024"\n{extra}'
+
+
 # What each file can be. `None` means that it does not exist.
 FILES = {
+    "Cargo.toml": [
+        ROOT,
+        "# comment\n" + ROOT,
+        ROOT.replace('"one"', '"two"'),
+        ROOT.replace('"allow"', '"deny"'),
+        ROOT + "\n[profile.dev]\ndebug-assertions = false\n",
+    ],
+    "crates/leaf-one/Cargo.toml": [leaf("leaf-one"), leaf("leaf-one", "description.workspace = true\n")],
+    "crates/leaf-two/Cargo.toml": [leaf("leaf-two"), leaf("leaf-two", "[lints]\nworkspace = true\n")],
     "shared/catalog.json": ['{"items":3}', '{"items":4}', "broken"],
     "shared/logo.bin": ["logo", "other logo", ""],
     "shared/template.txt": ["template", "changed"],
@@ -49,15 +66,18 @@ FILES = {
     "docs/reference.md": ["generated text\n", ""],
     "docs/unrelated.md": ["a", "b", None],
     "reference-data/a.txt": [None, "good", "bad"],
-    "crates/leaf-one/src/lib.rs": [LEAF, LEAF + "// comment\n", "#[test] fn t() { panic!(); }\n"],
+    "crates/leaf-one/src/lib.rs": [LEAF, LEAF + "// comment\n", "#[test] fn t() { panic!(); }\n"]
+    + ['#[test] fn t() { assert_ne!(env!("CARGO_PKG_DESCRIPTION"), "two"); }\n'],
     "crates/leaf-two/src/lib.rs": [
         LEAF,
         '#[test] fn t() { assert_eq!(include_str!("../../../shared/extra.txt"), "one"); }\n',
+        LEAF + "fn unused() {}\n",
     ],
     "crates/leaf-three/src/lib.rs": [
         LEAF,
         "#[test] fn t() {}\n#[test] fn more() {}\n",
         "pub fn no_tests() {}\n",
+        "#[test] fn t() { assert!(cfg!(debug_assertions)); }\n",
     ],
     "crates/leaf-three/src/ignored.gen": [None, "1", "2"],
 }

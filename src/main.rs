@@ -21,6 +21,7 @@ mod hook;
 mod included;
 mod junit;
 mod key;
+mod manifest;
 mod objects;
 mod once;
 mod reach;

@@ -495,3 +495,87 @@ fn what_build_scripts_watch_counts() {
     workspace.write(".git/HEAD", "2");
     workspace.cachew(&run).assert_ok(&["1 cached"]);
 }
+
+#[test]
+fn only_inherited_parts_of_the_workspace_manifest_count() {
+    let workspace = workspace();
+    let root = "[workspace]\nmembers = [\"core\", \"app\", \"other\"]\nresolver = \"3\"\n[workspace.package]\ndescription = \"one\"\n[workspace.dependencies]\ncore-lib = { path = \"core\", package = \"core\" }\n[workspace.lints.rust]\nunused = \"warn\"\n";
+    workspace.write("Cargo.toml", root);
+    let core = manifest("core", "description.workspace = true\n");
+    workspace.write("core/Cargo.toml", &core);
+    let app = manifest(
+        "app",
+        "[dependencies]\ncore-lib.workspace = true\n[lints]\nworkspace = true\n",
+    );
+    workspace.write("app/Cargo.toml", &app);
+    workspace.write(
+        "core/src/lib.rs",
+        "pub fn one() -> i32 { 1 }\n#[test]\nfn works() { assert_eq!(env!(\"CARGO_PKG_DESCRIPTION\"), \"one\"); }\n",
+    );
+    let check = ["run", "check"];
+    workspace.cachew(&check).assert_ok(&["3 ran"]);
+    let expect = |from: &str, to: &str, expected: &[&str]| {
+        assert!(root.contains(from), "{from}");
+        workspace.write("Cargo.toml", &root.replace(from, to));
+        workspace.cachew(&check).assert_ok(expected);
+        workspace.write("Cargo.toml", root);
+        workspace.cachew(&check).assert_ok(&["3 cached"]);
+    };
+    expect("resolver", "# comment\nresolver", &["3 cached"]);
+    expect(
+        "\"one\"",
+        "\"two\"",
+        &["1 cached, 2 ran", "changed: inherited:package.description"],
+    );
+    expect(
+        "\"warn\"",
+        "\"allow\"",
+        &[
+            "2 cached, 1 ran",
+            "run check app (changed: inherited:lints)",
+        ],
+    );
+    expect(
+        "resolver = \"3\"",
+        "resolver = \"2\"",
+        &["3 ran", "changed: workspace settings"],
+    );
+
+    // Tests see such a change like with plain Cargo.
+    workspace.cachew(&["run", "test"]).assert_ok(&["3 ran"]);
+    workspace.write("Cargo.toml", &root.replace("\"one\"", "\"two\""));
+    assert!(
+        !workspace.cachew(&["run", "test"]).success,
+        "the test sees the description"
+    );
+    workspace.write("Cargo.toml", root);
+
+    // Code that reads the file itself depends on all of it.
+    workspace.write(
+        "other/src/lib.rs",
+        "#[test]\nfn works() { std::fs::read(\"../Cargo.toml\").unwrap(); }\n",
+    );
+    workspace.cachew(&check).assert_ok(&["1 ran"]);
+    workspace.write("Cargo.toml", &format!("{root}# comment\n"));
+    workspace.cachew(&check).assert_ok(&[
+        "2 cached, 1 ran",
+        "run check other (changed: workspace:Cargo.toml)",
+    ]);
+
+    // Cargo has lints for this file, which can be errors.
+    workspace.write(".cargo/config.toml", "[build]\nwarnings = \"deny\"\n");
+    workspace.write(
+        "Cargo.toml",
+        &root.replace("[workspace.lints.rust]\nunused = \"warn\"\n", ""),
+    );
+    workspace.write(
+        "app/Cargo.toml",
+        &app.replace("[lints]\nworkspace = true\n", ""),
+    );
+    let run = ["run", "check", "-p", "other"];
+    workspace.cachew(&run).assert_ok(&["1 ran"]);
+    workspace.write("Cargo.toml", root);
+    workspace
+        .cachew(&run)
+        .assert_has(&["changed: workspace:Cargo.toml", "1 ran"]);
+}

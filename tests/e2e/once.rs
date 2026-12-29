@@ -77,6 +77,29 @@ fn the_same_outputs_do_not_run_dependents_again() {
 }
 
 #[test]
+fn dry_runs_know_what_would_be_restored() {
+    let workspace = page_workspace();
+    let run = ["run", "build", "-p", "app"];
+    let dry = ["run", "build", "-p", "app", "--dry-run"];
+    // The page is included in two ways: by a path in the source code, and by one that only the
+    // compiler knows.
+    let app = "fn main() { print!(\"{}{}\", include_str!(\"../../web/dist/page.txt\"), include_str!(concat!(env!(\"CARGO_PKG_NAME\"), \"/../../../web/dist/page.txt\"))); }\n";
+    workspace.write("app/src/main.rs", app);
+    workspace.write("app/src/app/x", "");
+    workspace.cachew(&run).assert_ok(&["2 ran"]);
+    let output = workspace.path().join("web/dist");
+    fs::remove_dir_all(&output).unwrap();
+    workspace.cachew(&dry).assert_ok(&["2 cached, 0 to run"]);
+    let why = workspace.cachew(&["why", "build", "app", "-p", "app"]);
+    assert_eq!(why.stdout, "build app: cached\n");
+    assert!(!output.exists(), "nothing may be written");
+    // The old output does not count if the task has to run.
+    workspace.cachew(&run).assert_ok(&["2 cached"]);
+    workspace.write("web/page.txt", "two");
+    workspace.cachew(&dry).assert_ok(&["0 cached, 2 to run"]);
+}
+
+#[test]
 fn failures_stop_dependents() {
     let workspace = page_workspace();
     fs::remove_file(workspace.path().join("web/page.txt")).unwrap();

@@ -182,6 +182,8 @@ struct Runner<'a> {
     unaffected: RefCell<BTreeSet<String>>,
     /// The commands of tasks without a package that have run, and whether they succeeded.
     done: RefCell<HashMap<Vec<String>, bool>>,
+    /// The state of the outputs that they would have created, in a dry run.
+    results: RefCell<BTreeMap<String, String>>,
 }
 
 impl<'r> Runner<'r> {
@@ -193,11 +195,17 @@ impl<'r> Runner<'r> {
             report: RefCell::default(),
             unaffected: RefCell::default(),
             done: RefCell::default(),
+            results: RefCell::default(),
         }
     }
 }
 
 impl Runner<'_> {
+    /// For the current state of all files.
+    fn keys(&self) -> anyhow::Result<KeyBuilder<'_>> {
+        KeyBuilder::with_results(self.workspace, self.results.borrow().clone())
+    }
+
     const fn ignores_results(&self) -> bool {
         self.args.force || self.args.sandbox
     }
@@ -233,7 +241,7 @@ impl Runner<'_> {
     ) -> anyhow::Result<(BTreeSet<String>, Vec<Pending<'a>>)> {
         let mut skip = BTreeSet::new();
         let mut pending = Vec::new();
-        let keys = KeyBuilder::new(self.workspace)?;
+        let keys = self.keys()?;
         for &package in packages {
             if self.unaffected.borrow().contains(package.name.as_str()) {
                 skip.insert(package.name.to_string());
@@ -309,7 +317,7 @@ impl Runner<'_> {
         }
 
         // A result only belongs to its key if the inputs stayed the same during the run.
-        let keys = KeyBuilder::new(self.workspace)?;
+        let keys = self.keys()?;
         let included = Included::scan(self.workspace);
         for Pending {
             package,
@@ -635,7 +643,8 @@ impl Runner<'_> {
             let path = self.workspace.root().join(FILE);
             let added = add_inputs(&path, &package.name, &task.name, &patterns)?;
             eprintln!(
-                "cachew: added {added} inputs of the tests of {} to {FILE}. Remove those that do                  not matter for the results",
+                "cachew: added {added} inputs of the tests of {} to {FILE}. Remove those \
+                 that do not matter for the results",
                 package.name
             );
             return Ok(true);
@@ -689,7 +698,7 @@ impl Runner<'_> {
     }
 
     fn key(&self, task: &Task, package: &Package, command: &[String]) -> anyhow::Result<Key> {
-        KeyBuilder::new(self.workspace)?.key(package, &task.name, command)
+        self.keys()?.key(package, &task.name, command)
     }
 
     fn reuse(

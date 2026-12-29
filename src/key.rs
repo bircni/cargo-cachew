@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     config::{FILE, LOCAL_FILE},
+    entry::Artifact,
     included::{literal_includes, normalize, relative_path},
+    manifest::{RootManifest, may_read_manifest},
     once,
     store::Local,
     summary::Reason,
@@ -40,12 +42,17 @@ const SCRIPT_ENV: &str = "build script variable:";
 /// Starts the labels of files that belong to a task without a package.
 const TASK_FILE: &str = "input file:";
 
+/// Starts the labels of what tasks without a package have created.
+const RESULT: &str = "result of task ";
+
 /// Tells variables apart from files in a list of late inputs.
 const ENV_PREFIX: &str = "env:";
 
+/// The manifest of the workspace as a whole. Most packages only depend on parts of it.
+const ROOT_MANIFEST: &str = "workspace:Cargo.toml";
+
 /// Files outside a package that change how it is built, linted or tested.
 const ROOT_FILES: &[&str] = &[
-    "Cargo.toml",
     "rust-toolchain",
     "rust-toolchain.toml",
     "clippy.toml",
@@ -147,6 +154,16 @@ impl Key {
         let mut inputs = self.inputs.clone();
         inputs.retain(|label, _| !is_compiled(label));
         Self::new(inputs).hash
+    }
+
+    /// The outputs of tasks without a package that the key covers as a whole.
+    pub fn created(&self, workspace: &Workspace) -> Vec<PathBuf> {
+        let names = self.inputs.keys();
+        names
+            .filter_map(|label| workspace.config.tasks.get(label.strip_prefix(RESULT)?))
+            .flat_map(|task| &task.outputs)
+            .map(|output| normalize(&workspace.root().join(output)))
+            .collect()
     }
 
     pub fn has(&self, label: &str) -> bool {
@@ -331,6 +348,12 @@ pub struct KeyBuilder<'a> {
     packages: RefCell<HashMap<PackageId, BTreeMap<String, String>>>,
     /// Whether to look at what the tasks before use, and not at what they created.
     ignore_outputs: bool,
+    /// `None` if the manifest of the workspace counts as a whole for all packages.
+    manifest: Option<RootManifest>,
+    /// The state of the outputs of tasks, if it is not the one on disk.
+    results: BTreeMap<String, String>,
+    /// What each package inherits from it, by the path of its own manifest.
+    inherited: RefCell<HashMap<PathBuf, BTreeMap<String, String>>>,
 }
 
 impl<'a> KeyBuilder<'a> {
@@ -344,10 +367,23 @@ impl<'a> KeyBuilder<'a> {
             add_file(&mut common, format!("workspace:{file}"), &root.join(file))?;
         }
         let mut unified = env::var_os("CARGO_RESOLVER_FEATURE_UNIFICATION").is_some();
+        // Cargo also warns about the manifest of the workspace, and that can be an error then.
+        let mut strict = env::var_os("CARGO_BUILD_WARNINGS").is_some();
         for (label, path) in cargo_config_files(root) {
             add_file(&mut common, label, &path)?;
-            unified |= fs::read_to_string(&path)
-                .is_ok_and(|config| config.contains("feature-unification"));
+            let config = fs::read_to_string(&path).unwrap_or_default();
+            unified |= config.contains("feature-unification");
+            strict |= sets_warnings(&config);
+        }
+        let path = root.join("Cargo.toml");
+        let manifest = fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| RootManifest::parse(&text))
+            .filter(|_| !unified && !strict);
+        if let Some(manifest) = &manifest {
+            common.insert("workspace settings".to_owned(), hash(&manifest.common));
+        } else {
+            add_file(&mut common, ROOT_MANIFEST.to_owned(), &path)?;
         }
         // With unified features, any member's manifest can change how the others are built.
         if unified {
@@ -374,6 +410,20 @@ impl<'a> KeyBuilder<'a> {
             common,
             packages: RefCell::default(),
             ignore_outputs: false,
+            manifest,
+            results: BTreeMap::new(),
+            inherited: RefCell::default(),
+        })
+    }
+
+    /// For a run that changes nothing, given what the tasks before would have created.
+    pub fn with_results(
+        workspace: &'a Workspace,
+        results: BTreeMap<String, String>,
+    ) -> anyhow::Result<Self> {
+        Ok(Self {
+            results,
+            ..Self::new(workspace)?
         })
     }
 
@@ -385,12 +435,49 @@ impl<'a> KeyBuilder<'a> {
         })
     }
 
+    /// Adds what a local package inherits from the manifest of the workspace.
+    fn add_inherited(
+        &self,
+        inputs: &mut BTreeMap<String, String>,
+        package: &Package,
+    ) -> anyhow::Result<()> {
+        let path = package.manifest_path.as_std_path();
+        let Some(root) = self.manifest.as_ref() else {
+            return Ok(());
+        };
+        if let Some(inherited) = self.inherited.borrow().get(path) {
+            inputs.extend(inherited.clone());
+            return Ok(());
+        }
+        let text = fs::read_to_string(path)
+            .with_context(|| format!("failed to read {}", path.display()))?;
+        let mut inherited = BTreeMap::new();
+        if let Some(values) = root.inherited_by(&text) {
+            for (name, value) in values {
+                inherited.insert(format!("inherited:{name}"), hash(value));
+            }
+        } else {
+            self.add_root_manifest(&mut inherited)?;
+        }
+        inputs.extend(inherited.clone());
+        self.inherited
+            .borrow_mut()
+            .insert(path.to_owned(), inherited);
+        Ok(())
+    }
+
+    fn add_root_manifest(&self, inputs: &mut BTreeMap<String, String>) -> anyhow::Result<()> {
+        let path = self.workspace.root().join("Cargo.toml");
+        add_file(inputs, ROOT_MANIFEST.to_owned(), &path)
+    }
+
     /// The key of a task that runs once for the whole workspace.
     pub fn once_key(&self, name: &str, command: &[String]) -> anyhow::Result<Key> {
         let config = self.workspace.config.tasks.get(name);
         let config = config.with_context(|| format!("the task `{name}` is not configured"))?;
         let root = self.workspace.root();
         let mut inputs = self.common.clone();
+        self.add_root_manifest(&mut inputs)?;
         inputs.insert("command".to_owned(), hash(&command.join("\0")));
         inputs.insert("outputs".to_owned(), hash(&config.outputs.join("\0")));
         if let Some(dir) = &config.dir {
@@ -440,19 +527,18 @@ impl<'a> KeyBuilder<'a> {
             // With the same outputs, it does not matter what they were made from.
             let state = if self.ignore_outputs || settings.outputs.is_empty() {
                 self.once_key(name, &needed.command)?.hash
+            } else if let Some(state) = self.results.get(name) {
+                state.clone()
             } else {
-                let mut files = BTreeMap::new();
+                let mut files = Vec::new();
                 for output in once::outputs(self.workspace, settings)? {
                     if output.exists() {
-                        for file in once::files(self.workspace, &output)? {
-                            let label = relative_path(&file, self.workspace.root());
-                            add_file(&mut files, label, &file)?;
-                        }
+                        files.extend(once::read(self.workspace, &output)?);
                     }
                 }
-                Key::new(files).hash
+                hash_artifacts(&files)
             };
-            inputs.insert(format!("result of task {name}"), state);
+            inputs.insert(format!("{RESULT}{name}"), state);
         }
         Ok(())
     }
@@ -469,6 +555,11 @@ impl<'a> KeyBuilder<'a> {
                 inputs.extend(self.local_package(dependency)?);
             }
         }
+        // Nothing is known about what other commands read.
+        let custom = self.workspace.config.tasks.get(task);
+        if custom.is_some_and(|task| task.command.is_some()) {
+            self.add_root_manifest(&mut inputs)?;
+        }
         let config = self.workspace.package_config(package);
         if let Some(extra) = config.and_then(|config| config.tasks.get(task)) {
             let dir = package.manifest_path.as_std_path().parent();
@@ -478,6 +569,15 @@ impl<'a> KeyBuilder<'a> {
             add_globs(&mut inputs, self.workspace, dir, &name, &extra.inputs)?;
         }
         self.add_needed(&mut inputs, task, Some(package.name.as_str()))?;
+        // What the tasks before create is in the key already, and may not exist yet.
+        let created = Key::new(inputs.clone()).created(self.workspace);
+        let root = self.workspace.root();
+        inputs.retain(|label, _| {
+            let file = label
+                .strip_prefix(INCLUDED)
+                .map(|file| normalize(&root.join(file)));
+            file.is_none_or(|file| !created.iter().any(|output| file.starts_with(output)))
+        });
         Ok(Key::new(inputs))
     }
 
@@ -500,6 +600,7 @@ impl<'a> KeyBuilder<'a> {
                 } else {
                     let label = format!("manifest:{}", self.workspace.label(dependency));
                     add_file(&mut inputs, label, dependency.manifest_path.as_std_path())?;
+                    self.add_inherited(&mut inputs, dependency)?;
                 }
             }
         }
@@ -530,6 +631,7 @@ impl<'a> KeyBuilder<'a> {
             add_file(&mut inputs, format!("{name}:{}", relative(file, dir)), file)?;
         }
         self.add_includes(name, dir, &mut inputs)?;
+        self.add_inherited(&mut inputs, package)?;
         if !dir.starts_with(self.workspace.root()) {
             // It may inherit settings from another workspace.
             for (depth, parent) in dir.ancestors().enumerate().skip(1) {
@@ -547,7 +649,8 @@ impl<'a> KeyBuilder<'a> {
         Ok(inputs)
     }
 
-    /// Adds the files outside of a package, or ignored by git, that its source code includes.
+    /// Adds the files outside of a package, or ignored by git, that its source code includes or, for
+    /// the manifest of the workspace, may read.
     fn add_includes(
         &self,
         name: &str,
@@ -562,7 +665,11 @@ impl<'a> KeyBuilder<'a> {
         for source in sources {
             let bytes = fs::read(&source)
                 .with_context(|| format!("failed to read {}", source.display()))?;
-            for path in literal_includes(&String::from_utf8_lossy(&bytes)) {
+            let text = String::from_utf8_lossy(&bytes);
+            if may_read_manifest(&text) {
+                self.add_root_manifest(inputs)?;
+            }
+            for path in literal_includes(&text) {
                 let file = normalize(&source.parent().unwrap_or(dir).join(path));
                 let is_own = file.starts_with(dir)
                     && inputs.contains_key(&format!("{name}:{}", relative(&file, dir)));
@@ -629,6 +736,18 @@ fn external(package: &Package) -> String {
     format!("dependency:{}@{} ({source})", package.name, package.version)
 }
 
+/// Whether a configuration of Cargo has the setting `build.warnings`.
+pub fn sets_warnings(config: &str) -> bool {
+    let table = config.parse::<toml::Table>();
+    table.map_or_else(
+        |_| config.contains("warnings"),
+        |table| {
+            let build = table.get("build");
+            build.is_some_and(|build| build.get("warnings").is_some())
+        },
+    )
+}
+
 /// Whether an input is only known after a build.
 fn is_late(label: &str) -> bool {
     label.starts_with(COMPILED) || label.starts_with(SCRIPT_ENV)
@@ -654,6 +773,15 @@ pub fn folder_files(workspace: &Workspace, dir: &Path) -> anyhow::Result<BTreeSe
         }
     }
     Ok(files)
+}
+
+/// Stands for the outputs of a task.
+pub fn hash_artifacts(files: &[Artifact]) -> String {
+    let files = files.iter().map(|file| {
+        let hash = blake3::hash(&file.data).to_hex().to_string();
+        (file.path.clone(), format!("{hash} {}", file.executable))
+    });
+    Key::new(files.collect()).hash
 }
 
 fn hash_folder(workspace: &Workspace, dir: &Path) -> anyhow::Result<String> {

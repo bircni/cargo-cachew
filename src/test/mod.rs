@@ -7,6 +7,7 @@ use clap::{ColorChoice, CommandFactory as _};
 use crate::cli::Cli;
 
 mod test_config;
+mod test_edit;
 mod test_embedded;
 mod test_entry;
 mod test_exec;

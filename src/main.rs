@@ -12,6 +12,7 @@ use crate::{
 
 mod cli;
 mod config;
+mod edit;
 mod embedded;
 mod entry;
 mod exec;

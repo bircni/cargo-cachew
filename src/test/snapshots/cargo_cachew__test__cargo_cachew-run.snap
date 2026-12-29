@@ -29,6 +29,9 @@ Options:
       --sandbox
           Run all tests and find files of the workspace that they use, but that are not part of the key. Fails if there are any. Needs strace on Linux
 
+      --write
+          Add the files that --sandbox finds to `.cachew.toml`
+
       --dry-run
           Show what would run, and why, without running it
 

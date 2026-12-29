@@ -12,6 +12,7 @@ use cargo_metadata::Package;
 use crate::{
     cli::RunArgs,
     config::FILE,
+    edit::add_inputs,
     embedded::embeds_folder,
     entry::{self, Entry},
     exec::{self, Log, Outcome, Stream},
@@ -287,8 +288,12 @@ impl Runner<'_> {
                 continue;
             }
             if undeclared {
-                summary.not_cached(&label, "it uses undeclared files");
-                summary.fail(format!("{label} (undeclared inputs, see above)"));
+                if self.args.write {
+                    summary.not_cached(&label, "its inputs were just declared");
+                } else {
+                    summary.not_cached(&label, "it uses undeclared files");
+                    summary.fail(format!("{label} (undeclared inputs, see above)"));
+                }
                 continue;
             }
             let Some(key) = key else { continue };
@@ -570,6 +575,17 @@ impl Runner<'_> {
         let access = sandbox::undeclared(access, &key, package, &task.name, self.workspace)?;
         if access.is_empty() {
             return Ok(false);
+        }
+        if self.args.write {
+            let patterns = sandbox::patterns(&access, package).into_iter();
+            let patterns: Vec<_> = patterns.map(|(pattern, _)| pattern).collect();
+            let path = self.workspace.root().join(FILE);
+            let added = add_inputs(&path, &package.name, &task.name, &patterns)?;
+            eprintln!(
+                "cachew: added {added} inputs of the tests of {} to {FILE}. Remove those that do                  not matter for the results",
+                package.name
+            );
+            return Ok(true);
         }
         eprintln!(
             "cachew: the tests of {} use files that are not part of the key. If results depend on \

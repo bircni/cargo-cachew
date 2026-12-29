@@ -120,6 +120,9 @@ inputs = [
 ]
 ```
 
+With `--sandbox --write`, cachew adds them to `.cachew.toml` itself. Check the result, because not
+every file that a test opens matters.
+
 With `--sandbox`, all tests run while cachew watches which files of the git repository they use, or
 of the workspace if there is no repository. It fails if any of them are not part of the key, and does
 not cache those packages. It is slower than a normal run, so use it after adding tests or in a

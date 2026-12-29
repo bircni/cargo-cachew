@@ -47,6 +47,9 @@ pub struct RunArgs {
     /// key. Fails if there are any. Needs strace on Linux
     #[arg(long, conflicts_with_all = ["force", "verify", "dry_run"])]
     pub sandbox: bool,
+    /// Add the files that --sandbox finds to `.cachew.toml`
+    #[arg(long, requires = "sandbox")]
+    pub write: bool,
     /// Show what would run, and why, without running it
     #[arg(long)]
     pub dry_run: bool,

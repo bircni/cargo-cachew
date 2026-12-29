@@ -463,17 +463,34 @@ pub fn undeclared(
 
 /// The configuration that would add these files to the key.
 pub fn suggestion(access: &Access, task: &str, package: &Package) -> String {
+    let lines: Vec<_> = patterns(access, package)
+        .into_iter()
+        .map(|(pattern, note)| {
+            let note = note.map_or_default(|note| format!(" # {note}"));
+            format!("{},{note}", quote(&pattern))
+        })
+        .collect();
+    let lines = lines.join("\n    ");
+    let name = &package.name;
+    format!("[packages.{name}.tasks.{task}]\ninputs = [\n    {lines}\n]\n")
+}
+
+/// The patterns that would add these files to the key, some with a note.
+pub fn patterns(access: &Access, package: &Package) -> Vec<(String, Option<String>)> {
     let dir = package.manifest_path.as_std_path().parent();
     let dir = dir.unwrap_or_else(|| Path::new(""));
     let mut lines = Vec::new();
     let all = |folder: &Path| match pattern(folder, dir) {
-        folder if folder.is_empty() => quote("*"),
-        folder => quote(&format!("{folder}/*")),
+        folder if folder.is_empty() => "*".to_owned(),
+        folder => format!("{folder}/*"),
     };
     for folder in &access.listed {
-        lines.push(format!("{}, # lists this folder", all(folder)));
+        lines.push((all(folder), Some("lists this folder".to_owned())));
     }
-    for (files, note) in [(&access.used, ""), (&access.missing, " # does not exist")] {
+    for (files, note) in [
+        (&access.used, None),
+        (&access.missing, Some("does not exist")),
+    ] {
         let mut folders: BTreeMap<_, Vec<_>> = BTreeMap::new();
         for file in files {
             let folder = file.parent().unwrap_or(file);
@@ -483,19 +500,17 @@ pub fn suggestion(access: &Access, task: &str, package: &Package) -> String {
         }
         for (folder, files) in folders {
             if files.len() > MAX_FILES {
-                lines.push(format!("{}, # {} files", all(folder), files.len()));
+                lines.push((all(folder), Some(format!("{} files", files.len()))));
             } else {
                 lines.extend(
                     files
                         .iter()
-                        .map(|file| format!("{},{note}", quote(&pattern(file, dir)))),
+                        .map(|file| (pattern(file, dir), note.map(str::to_owned))),
                 );
             }
         }
     }
-    let lines = lines.join("\n    ");
-    let name = &package.name;
-    format!("[packages.{name}.tasks.{task}]\ninputs = [\n    {lines}\n]\n")
+    lines
 }
 
 fn quote(text: &str) -> String {

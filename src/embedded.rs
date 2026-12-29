@@ -26,12 +26,23 @@ pub fn embeds_folder(messages: &[u8], workspace: &Workspace) -> anyhow::Result<b
         if is_tool {
             continue;
         }
+        let package = workspace
+            .metadata
+            .packages
+            .iter()
+            .find(|package| package.id == artifact.package_id);
+        let is_local = package.is_none_or(|package| package.source.is_none());
+        let folders = [
+            workspace.root(),
+            workspace.target_dir(),
+            workspace.build_dir(),
+        ];
         let records = dep_info_files(&artifact, workspace);
         if records.is_empty() {
             return Ok(true);
         }
         for record in records {
-            if has_path(&fs::read_to_string(record)?, workspace.root()) {
+            if has_path(&fs::read_to_string(record)?, &folders, is_local) {
                 return Ok(true);
             }
         }
@@ -39,16 +50,21 @@ pub fn embeds_folder(messages: &[u8], workspace: &Workspace) -> anyhow::Result<b
     Ok(false)
 }
 
-/// Whether dep-info lists a variable with an absolute path.
-pub fn has_path(dep_info: &str, root: &Path) -> bool {
-    let root = root.to_string_lossy();
+/// Whether dep-info lists a variable with a path in one of the folders. For local packages, any
+/// absolute path counts. Those of other packages are in Cargo's home, which all checkouts share.
+pub fn has_path(dep_info: &str, folders: &[&Path], is_local: bool) -> bool {
+    let is_in_folder = |value: &str| {
+        folders
+            .iter()
+            .any(|folder| value.contains(folder.to_string_lossy().as_ref()))
+    };
     dep_info
         .lines()
         .filter_map(|line| line.strip_prefix("# env-dep:")?.split_once('='))
         // Nearly always used to include generated code, which does not embed the path itself.
         .filter(|(name, _)| *name != "OUT_DIR")
         .map(|(_, value)| value.replace("\\\\", "\\"))
-        .any(|value| Path::new(&value).is_absolute() || value.contains(root.as_ref()))
+        .any(|value| (is_local && Path::new(&value).is_absolute()) || is_in_folder(&value))
 }
 
 fn dep_info_files(artifact: &Artifact, workspace: &Workspace) -> Vec<PathBuf> {

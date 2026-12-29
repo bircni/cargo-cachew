@@ -1,0 +1,37 @@
+name: Platforms
+
+# macOS and Windows are slower than Linux, so pull requests only check Linux. Start this by hand before
+# a release, or after changes that depend on the platform.
+on:
+  workflow_dispatch:
+  # The release workflow runs this as well, and publishes nothing if it fails.
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Lint and test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@nextest
+      - name: cargo clippy
+        run: cargo clippy --all-targets -- -D warnings
+      - name: cargo test
+        # Also if clippy fails, so that one run shows all problems.
+        if: success() || failure()
+        run: cargo test
+        env:
+          REQUIRE_NEXTEST: "1"

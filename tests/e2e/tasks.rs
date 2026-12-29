@@ -1,6 +1,7 @@
 use std::fs;
 use std::process::Command;
 
+#[cfg(unix)]
 use tempfile::TempDir;
 
 use crate::support::{Workspace, workspace};

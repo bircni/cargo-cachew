@@ -47,8 +47,9 @@ impl Base {
         let top = PathBuf::from(git(root, &["rev-parse", "--show-toplevel"], None)?);
         let prefix = git(root, &["rev-parse", "--show-prefix"], None)?;
         let dir = tempfile::tempdir()?;
-        // Links to temporary folders would make paths differ.
-        let files = dir.path().canonicalize()?.join("files");
+        // Links to temporary folders would make paths differ. On Windows, git does not know the form
+        // of paths that `canonicalize` of the standard library returns.
+        let files = dunce::canonicalize(dir.path())?.join("files");
         let index = dir.path().join("index");
         git(&top, &["read-tree", &commit], Some(&index))?;
         let target = format!("--prefix={}/", files.display());

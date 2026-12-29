@@ -175,6 +175,7 @@ dependencies = [
  "cargo_metadata",
  "clap",
  "dirs",
+ "dunce",
  "glob",
  "ignore",
  "insta",

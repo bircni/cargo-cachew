@@ -235,7 +235,7 @@ fn is_executable(path: &Path) -> std::io::Result<bool> {
 
 #[cfg(not(unix))]
 #[expect(clippy::unnecessary_wraps, reason = "same signature as on Unix")]
-fn is_executable(_: &Path) -> std::io::Result<bool> {
+const fn is_executable(_: &Path) -> std::io::Result<bool> {
     Ok(false)
 }
 
@@ -248,6 +248,6 @@ fn set_mode(path: &Path, executable: bool) -> std::io::Result<()> {
 
 #[cfg(not(unix))]
 #[expect(clippy::unnecessary_wraps, reason = "same signature as on Unix")]
-fn set_mode(_: &Path, _: bool) -> std::io::Result<()> {
+const fn set_mode(_: &Path, _: bool) -> std::io::Result<()> {
     Ok(())
 }

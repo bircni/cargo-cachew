@@ -12,6 +12,9 @@ jobs:
   ci:
     uses: ./.github/workflows/ci.yml
 
+  platforms:
+    uses: ./.github/workflows/platforms.yml
+
   build:
     name: Build ${{ matrix.target }}
     strategy:
@@ -63,7 +66,7 @@ jobs:
 
   release:
     name: Release
-    needs: [ci, build]
+    needs: [ci, platforms, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -83,7 +86,7 @@ jobs:
   # repository, the file name `deploy.yml` and the environment `release`.
   publish:
     name: Publish to crates.io
-    needs: [ci, build]
+    needs: [ci, platforms, build]
     runs-on: ubuntu-latest
     environment: release
     permissions:

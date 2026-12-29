@@ -110,7 +110,14 @@ impl Workspace {
     /// Which of these files git would ignore. Outside of a repository, none.
     pub fn ignored(&self, files: &BTreeSet<PathBuf>) -> BTreeSet<PathBuf> {
         // Few at a time, because the length of a command line is limited.
-        let files: Vec<_> = files.iter().collect();
+        // Git puts paths with `\` in quotes, so on Windows it gets them with `/`, which means the same.
+        let files: Vec<_> = files
+            .iter()
+            .map(|file| match file.to_str() {
+                Some(file) if cfg!(windows) => file.replace('\\', "/").into(),
+                _ => file.clone(),
+            })
+            .collect();
         let ignored = files.chunks(100).flat_map(|files| {
             let output = Command::new("git")
                 .args(["-c", "core.quotePath=false", "check-ignore", "--"])

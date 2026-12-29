@@ -199,3 +199,21 @@ fn the_sandbox_finds_files_next_to_the_workspace() {
     assert!(shown.contains("\"../data.txt\","), "{shown}");
     assert!(!shown.contains("other/target"), "{shown}");
 }
+
+#[test]
+fn the_sandbox_can_declare_what_it_finds() {
+    if !is_supported() {
+        return;
+    }
+    let workspace = reading_workspace();
+    workspace.write(".cachew.toml", "# kept\nenv = [\"TZ\"]\n");
+    workspace
+        .cachew(&["run", "test", "--sandbox", "--write"])
+        .assert_ok(&["inputs of the tests of other to .cachew.toml", "0 failed"]);
+    let config = std::fs::read_to_string(workspace.path().join(".cachew.toml")).unwrap();
+    assert!(config.starts_with("# kept\nenv = [\"TZ\"]\n"), "{config}");
+    assert!(config.contains("\"../docs/a [[]1[]].md\","), "{config}");
+    workspace
+        .cachew(&["run", "test", "--sandbox"])
+        .assert_ok(&["0 failed"]);
+}

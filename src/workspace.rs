@@ -10,7 +10,7 @@ use cargo_metadata::{DependencyKind, Metadata, MetadataCommand, Node, Package, P
 
 use crate::{
     config::{Config, FILE, PackageConfig},
-    task,
+    once, task,
 };
 
 pub struct Workspace {
@@ -24,13 +24,42 @@ pub struct Workspace {
 
 impl Workspace {
     pub fn load(with_nextest: bool) -> anyhow::Result<Self> {
+        let mut workspace = Self::read(None)?;
+        let root = workspace.root();
+        let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+        let mut toolchain = BTreeMap::from([
+            ("rustc", version(rustc, &["-vV"], root)?),
+            ("cargo", version(cargo(), &["-V"], root)?),
+        ]);
+        if with_nextest {
+            let nextest = version(cargo(), &["nextest", "--version"], root)?;
+            toolchain.insert("nextest", nextest);
+        }
+        workspace.toolchain = toolchain;
+        Ok(workspace)
+    }
+
+    /// Loads another state of the workspace, to compare it with this one. The tools count as the
+    /// same, because a file that selects others is an input itself.
+    pub fn load_base(root: &Path, current: &Self) -> anyhow::Result<Self> {
+        let mut workspace = Self::read(Some(root))?;
+        workspace.toolchain.clone_from(&current.toolchain);
+        Ok(workspace)
+    }
+
+    /// Reads everything but the versions of the tools.
+    fn read(dir: Option<&Path>) -> anyhow::Result<Self> {
         // Optional dependencies only show up in the graph when their feature is on. Resolving
         // with all features gives a superset, so the key never misses a dependency.
-        let metadata = MetadataCommand::new()
-            .other_options(vec!["--all-features".to_owned()])
-            .exec()?;
+        let mut command = MetadataCommand::new();
+        command.other_options(vec!["--all-features".to_owned()]);
+        if let Some(dir) = dir {
+            command.current_dir(dir);
+        }
+        let metadata = command.exec()?;
         let root = metadata.workspace_root.as_std_path();
         let config = Config::load(root)?;
+        once::check(&config)?;
         for (name, settings) in &config.packages {
             let mut local = metadata
                 .packages
@@ -47,26 +76,35 @@ impl Workspace {
                 );
             }
         }
-        let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
-        let mut toolchain = BTreeMap::from([
-            ("rustc", version(rustc, &["-vV"], root)?),
-            ("cargo", version(cargo(), &["-V"], root)?),
-        ]);
-        if with_nextest {
-            let nextest = version(cargo(), &["nextest", "--version"], root)?;
-            toolchain.insert("nextest", nextest);
-        }
         let tracked_ignored = tracked_ignored(root);
         Ok(Self {
             metadata,
             config,
             tracked_ignored,
-            toolchain,
+            toolchain: BTreeMap::new(),
         })
     }
 
     pub fn root(&self) -> &Path {
         self.metadata.workspace_root.as_std_path()
+    }
+
+    /// The folder of the git repository, or the workspace if there is none.
+    pub fn repository(&self) -> &Path {
+        repository_folder(self.root(), dirs::home_dir().as_deref())
+    }
+
+    /// The folders of all local packages by label.
+    pub fn local_folders(&self) -> anyhow::Result<BTreeMap<String, &Path>> {
+        let packages = self.metadata.packages.iter();
+        packages
+            .filter(|package| package.source.is_none())
+            .map(|package| {
+                let dir = package.manifest_path.as_std_path().parent();
+                let dir = dir.context("manifest has no parent directory")?;
+                Ok((self.label(package), dir))
+            })
+            .collect()
     }
 
     /// Which of these files git would ignore. Outside of a repository, none.
@@ -201,6 +239,16 @@ impl Workspace {
             .filter(|package| seen.contains(&package.id))
             .collect())
     }
+}
+
+/// The folder of the git repository around a workspace, because tests often use files next to it. A
+/// repository for the whole home folder is too large to watch.
+pub fn repository_folder<'a>(workspace: &'a Path, home: Option<&Path>) -> &'a Path {
+    workspace
+        .ancestors()
+        .find(|dir| dir.join(".git").exists())
+        .filter(|dir| home.is_none_or(|home| !home.starts_with(dir)))
+        .unwrap_or(workspace)
 }
 
 /// Finds a setting that conflicts with the hooks for grouped test runs, in the environment or in a

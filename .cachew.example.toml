@@ -19,6 +19,18 @@ args = ["--all-targets", "--", "-D", "warnings"]
 [tasks.docs]
 command = ["cargo", "doc", "--no-deps", "-p", "{package}"]
 
+# A task that runs once instead of for each package, so that others can depend on it.
+[tasks.web]
+command = ["bun", "run", "build"]
+once = true
+# Where the command runs. All paths here are relative to the workspace root.
+dir = "web"
+# Globs, or folders with all files that git does not ignore. The default is `dir`.
+inputs = ["web", "openapi.json"]
+env = ["NODE_ENV"]
+# Cached, and replaced on a hit: other files in these folders are deleted.
+outputs = ["web/dist"]
+
 # Settings for the package named `core`. Packages that depend on it inherit `inputs` and `env`.
 [packages.core]
 # Relative to the package.
@@ -32,6 +44,10 @@ no-cache = ["test"]
 [packages.core.tasks.test]
 inputs = ["../*/src/**/*.rs"]
 env = ["TEST_LOG"]
+
+# Tasks with `once = true` that have to run before a task. `[tasks.build]` can have this as well.
+[packages.app.tasks.build]
+depends-on = ["web"]
 
 [packages.app]
 # Also remember single tests. Only for `nextest`. See the README first.

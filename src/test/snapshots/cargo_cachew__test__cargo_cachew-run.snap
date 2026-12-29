@@ -29,6 +29,15 @@ Options:
       --sandbox
           Run all tests and find files of the workspace that they use, but that are not part of the key. Fails if there are any. Needs strace on Linux
 
+      --write
+          Add the files that --sandbox finds to `.cachew.toml`
+
+      --affected
+          Skip packages that did not change since a commit, also if they are not cached
+
+      --base <COMMIT>
+          The branch or commit to compare with. What counts is where the current branch left it (default: origin/HEAD)
+
       --dry-run
           Show what would run, and why, without running it
 

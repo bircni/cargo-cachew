@@ -10,8 +10,10 @@ use crate::{
     store::Local,
 };
 
+mod affected;
 mod cli;
 mod config;
+mod edit;
 mod embedded;
 mod entry;
 mod exec;
@@ -20,6 +22,7 @@ mod included;
 mod junit;
 mod key;
 mod objects;
+mod once;
 mod reach;
 mod run;
 mod sandbox;
@@ -49,6 +52,8 @@ fn real_main() -> anyhow::Result<bool> {
     let cli = Cli::parse_from(strip_cargo_subcommand(env::args_os()));
     match cli.command {
         Command::Run(args) => run::run(&args),
+        Command::Why(args) => run::why(&args),
+        Command::Affected(args) => affected::list(&args),
         Command::Gc { max_size_mb } => {
             let removed = local_cache()?
                 .gc(max_size_mb.map_or_else(|| store::max_size_mb(&config()?), Ok)?)?;

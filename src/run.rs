@@ -1,6 +1,6 @@
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs,
     path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime},
@@ -10,8 +10,10 @@ use anyhow::ensure;
 use cargo_metadata::Package;
 
 use crate::{
+    affected::{Base, Comparison},
     cli::RunArgs,
     config::FILE,
+    edit::add_inputs,
     embedded::embeds_folder,
     entry::{self, Entry},
     exec::{self, Log, Outcome, Stream},
@@ -25,6 +27,11 @@ use crate::{
     task::{Group, Task},
     workspace::{Workspace, hook_conflict},
 };
+
+mod once;
+mod why;
+
+pub use why::why;
 
 /// Runs the requested tasks and returns whether all of them succeeded.
 pub fn run(args: &RunArgs) -> anyhow::Result<bool> {
@@ -41,12 +48,8 @@ pub fn run(args: &RunArgs) -> anyhow::Result<bool> {
     if tasks.iter().any(Task::uses_nextest) {
         workspace = Workspace::load(true)?;
     }
-    let runner = Runner {
-        args,
-        workspace: &workspace,
-        store: Store::new(&workspace.config, workspace.root())?,
-        report: RefCell::default(),
-    };
+    let store = Store::new(&workspace.config, workspace.root())?;
+    let runner = Runner::new(args, &workspace, store);
     let packages = workspace.select(&args.package, &args.exclude)?;
 
     if args.dry_run {
@@ -56,22 +59,49 @@ pub fn run(args: &RunArgs) -> anyhow::Result<bool> {
     }
 
     if args.sandbox {
-        for task in &tasks {
-            Sandbox::new(&workspace, task)?;
-        }
-        ensure!(
-            runner.can_group(),
-            "--sandbox does not work with a custom runner or rustdoc"
-        );
+        runner.check_sandbox(&tasks)?;
     }
+
+    let base = args
+        .affected
+        .then(|| Base::new(&workspace, args.base.as_deref()))
+        .transpose()?;
+    let comparison = base
+        .as_ref()
+        .map(|base| Comparison::new(&workspace, base, &runner.store));
 
     let mut summary = Summary::default();
     for task in &tasks {
+        if task.once {
+            runner.run_once(task, &mut summary)?;
+            continue;
+        }
+        let group = task.group.filter(|_| runner.can_group());
+        let unaffected = match &comparison {
+            Some(comparison) => unaffected(comparison, task, group, args.isolated, &packages)?,
+            None => BTreeSet::new(),
+        };
+        let names: Vec<_> = packages
+            .iter()
+            .map(|package| package.name.as_str())
+            .filter(|name| !unaffected.contains(*name))
+            .collect();
+        if names.is_empty() {
+            continue;
+        }
+        if let Some(failed) = runner.run_needed(task, &names, &mut summary)? {
+            summary.fail(format!(
+                "{} (did not run, because it needs {failed})",
+                task.name
+            ));
+            continue;
+        }
+        runner.unaffected.replace(unaffected);
         if task.group == Some(Group::Nextest) {
             let report = Report::find(workspace.root(), &task.extra);
             runner.report.replace(report);
         }
-        match task.group.filter(|_| runner.can_group()) {
+        match group {
             Some(group) if args.isolated => {
                 for &package in &packages {
                     runner.run_group(task, group, &[package], &mut summary)?;
@@ -80,7 +110,9 @@ pub fn run(args: &RunArgs) -> anyhow::Result<bool> {
             Some(group) => runner.run_group(task, group, &packages, &mut summary)?,
             None => {
                 for package in &packages {
-                    runner.run_one(task, package, &mut summary)?;
+                    if !runner.unaffected.borrow().contains(package.name.as_str()) {
+                        runner.run_one(task, package, &mut summary)?;
+                    }
                 }
             }
         }
@@ -104,6 +136,32 @@ pub fn run(args: &RunArgs) -> anyhow::Result<bool> {
     Ok(summary.success())
 }
 
+/// The packages that did not change since the base.
+fn unaffected(
+    comparison: &Comparison<'_>,
+    task: &Task,
+    group: Option<Group>,
+    isolated: bool,
+    packages: &[&Package],
+) -> anyhow::Result<BTreeSet<String>> {
+    let together = group.filter(|_| !isolated).map(|group| (group, packages));
+    let affected: BTreeSet<_> = comparison
+        .changes(task, packages, together)?
+        .into_iter()
+        .map(|(package, _)| package.name.as_str())
+        .collect();
+    let unaffected: BTreeSet<_> = packages
+        .iter()
+        .map(|package| package.name.to_string())
+        .filter(|name| !affected.contains(name.as_str()))
+        .collect();
+    if !unaffected.is_empty() {
+        let names = Vec::from_iter(unaffected.iter().map(String::as_str)).join(", ");
+        eprintln!("cachew: {} is not affected in {names}", task.name);
+    }
+    Ok(unaffected)
+}
+
 /// A package whose tests have to run.
 struct Pending<'a> {
     package: &'a Package,
@@ -120,11 +178,39 @@ struct Runner<'a> {
     store: Store,
     /// The `JUnit` report of the current task, if nextest writes one.
     report: RefCell<Option<Report>>,
+    /// The packages that the current task leaves out.
+    unaffected: RefCell<BTreeSet<String>>,
+    /// The commands of tasks without a package that have run, and whether they succeeded.
+    done: RefCell<HashMap<Vec<String>, bool>>,
+}
+
+impl<'r> Runner<'r> {
+    fn new(args: &'r RunArgs, workspace: &'r Workspace, store: Store) -> Self {
+        Self {
+            args,
+            workspace,
+            store,
+            report: RefCell::default(),
+            unaffected: RefCell::default(),
+            done: RefCell::default(),
+        }
+    }
 }
 
 impl Runner<'_> {
     const fn ignores_results(&self) -> bool {
         self.args.force || self.args.sandbox
+    }
+
+    fn check_sandbox(&self, tasks: &[Task]) -> anyhow::Result<()> {
+        for task in tasks {
+            Sandbox::new(self.workspace, task)?;
+        }
+        ensure!(
+            self.can_group(),
+            "--sandbox does not work with a custom runner or rustdoc"
+        );
+        Ok(())
     }
 
     fn can_group(&self) -> bool {
@@ -149,6 +235,10 @@ impl Runner<'_> {
         let mut pending = Vec::new();
         let keys = KeyBuilder::new(self.workspace)?;
         for &package in packages {
+            if self.unaffected.borrow().contains(package.name.as_str()) {
+                skip.insert(package.name.to_string());
+                continue;
+            }
             let label = format!("{} {}", task.name, package.name);
             let (key, hit) = self.look_up(task, package, &label, || {
                 keys.group_key(package, &task.name, key_command, packages)
@@ -251,8 +341,12 @@ impl Runner<'_> {
                 continue;
             }
             if undeclared {
-                summary.not_cached(&label, "it uses undeclared files");
-                summary.fail(format!("{label} (undeclared inputs, see above)"));
+                if self.args.write {
+                    summary.not_cached(&label, "its inputs were just declared");
+                } else {
+                    summary.not_cached(&label, "it uses undeclared files");
+                    summary.fail(format!("{label} (undeclared inputs, see above)"));
+                }
                 continue;
             }
             let Some(key) = key else { continue };
@@ -266,7 +360,7 @@ impl Runner<'_> {
             let mut entry = Entry::new(key.hash.clone(), duration, log, Vec::new());
             entry.created = oldest.unwrap_or(entry.created);
             entry.junit = suites_of(suites.as_ref(), package);
-            self.save(task, package, &key, &entry);
+            self.save(task, package.name.as_str(), &key, &entry);
         }
         Ok(())
     }
@@ -403,7 +497,7 @@ impl Runner<'_> {
         };
         let mut entry = Entry::new(hash, duration, outcome.log, files);
         entry.junit = suites_of(suites.as_ref(), package);
-        self.save(task, package, &key, &entry);
+        self.save(task, package.name.as_str(), &key, &entry);
         Ok(())
     }
 
@@ -504,7 +598,7 @@ impl Runner<'_> {
             eprintln!("cachew: verify {label}");
             summary.start(label, Reason::new("verifying the cached result"));
         } else {
-            let reason = self.reason(task, package, key);
+            let reason = self.reason(task, package.name.as_str(), key);
             eprintln!("cachew: run {label} ({})", reason.short());
             summary.start(label, reason);
         }
@@ -534,6 +628,17 @@ impl Runner<'_> {
         let access = sandbox::undeclared(access, &key, package, &task.name, self.workspace)?;
         if access.is_empty() {
             return Ok(false);
+        }
+        if self.args.write {
+            let patterns = sandbox::patterns(&access, package).into_iter();
+            let patterns: Vec<_> = patterns.map(|(pattern, _)| pattern).collect();
+            let path = self.workspace.root().join(FILE);
+            let added = add_inputs(&path, &package.name, &task.name, &patterns)?;
+            eprintln!(
+                "cachew: added {added} inputs of the tests of {} to {FILE}. Remove those that do                  not matter for the results",
+                package.name
+            );
+            return Ok(true);
         }
         eprintln!(
             "cachew: the tests of {} use files that are not part of the key. If results depend on \
@@ -572,7 +677,7 @@ impl Runner<'_> {
         Ok(())
     }
 
-    fn save(&self, task: &Task, package: &Package, key: &Key, entry: &Entry) {
+    fn save(&self, task: &Task, package: &str, key: &Key, entry: &Entry) {
         self.store.put(entry);
         let included = key.compiled();
         if !included.is_empty() {
@@ -580,8 +685,7 @@ impl Runner<'_> {
         }
         self.remember(task, package, key);
         let project = self.workspace.project();
-        self.store
-            .share_last(&project, &package.name, &task.name, key);
+        self.store.share_last(&project, package, &task.name, key);
     }
 
     fn key(&self, task: &Task, package: &Package, command: &[String]) -> anyhow::Result<Key> {
@@ -602,11 +706,11 @@ impl Runner<'_> {
         if !self.args.no_replay {
             entry.log.replay()?;
         }
-        self.remember(task, package, key);
+        self.remember(task, package.name.as_str(), key);
         Ok(())
     }
 
-    fn reason(&self, task: &Task, package: &Package, key: Option<&Key>) -> Reason {
+    fn reason(&self, task: &Task, package: &str, key: Option<&Key>) -> Reason {
         let Some(key) = key else {
             return Reason::new(if task.no_run {
                 "--no-run is not cached"
@@ -620,7 +724,7 @@ impl Runner<'_> {
         if self.args.sandbox {
             return Reason::new("in the sandbox");
         }
-        let (package, task) = (&package.name, &task.name);
+        let task = &task.name;
         let last = self
             .store
             .local()
@@ -636,8 +740,8 @@ impl Runner<'_> {
         reason
     }
 
-    fn remember(&self, task: &Task, package: &Package, key: &Key) {
-        let name = last_name(self.workspace.root().display(), &package.name, &task.name);
+    fn remember(&self, task: &Task, package: &str, key: &Key) {
+        let name = last_name(self.workspace.root().display(), package, &task.name);
         if let Err(error) = self.store.local().set_last(&name, key) {
             eprintln!("warning: could not write to the local cache: {error:#}");
         }

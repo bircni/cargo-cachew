@@ -7,6 +7,8 @@ fn the_example_is_valid_and_complete() {
     assert!(config.packages["app"].test_cases, "it must be read");
     assert!(config.packages["core"].no_cache.applies_to("test"));
     assert_eq!(config.packages["core"].tasks["test"].env, ["TEST_LOG"]);
+    crate::once::check(&config).unwrap();
+    assert_eq!(config.packages["app"].tasks["build"].depends_on, ["web"]);
     // The keys are only shown in a comment, which has to be right as well.
     let (_, keys) = example.split_once("# [s3]\n").unwrap();
     let keys: Vec<_> = keys

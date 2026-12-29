@@ -152,10 +152,10 @@ impl Entry {
         })
     }
 
-    /// Writes build outputs that are missing or different.
-    pub fn restore(&self, target_dir: &Path) -> anyhow::Result<()> {
+    /// Writes outputs that are missing or different.
+    pub fn restore(&self, base: &Path) -> anyhow::Result<()> {
         for file in &self.files {
-            let path = target_dir.join(&file.path);
+            let path = base.join(&file.path);
             if fs::read(&path).is_ok_and(|current| current == file.data) {
                 continue;
             }
@@ -191,15 +191,27 @@ fn is_contained(path: &str) -> bool {
             .all(|part| matches!(part, Component::Normal(_)))
 }
 
+/// Reads a file, which is named relative to `base`.
+pub fn artifact(file: &Path, base: &Path) -> anyhow::Result<Artifact> {
+    let relative = file
+        .strip_prefix(base)
+        .with_context(|| format!("{} is outside of {}", file.display(), base.display()))?;
+    Ok(Artifact {
+        path: relative.to_string_lossy().replace('\\', "/"),
+        executable: is_executable(file)?,
+        data: fs::read(file)?,
+    })
+}
+
 /// Reads the final outputs (binaries, examples, C libraries) that Cargo reported as JSON.
 /// Rust libraries are left out: they are only useful together with Cargo's own bookkeeping.
 pub fn collect_artifacts(messages: &[u8], target_dir: &Path) -> anyhow::Result<Vec<Artifact>> {
     let mut artifacts = Vec::new();
     for message in Message::parse_stream(messages) {
-        let Message::CompilerArtifact(artifact) = message? else {
+        let Message::CompilerArtifact(built) = message? else {
             continue;
         };
-        let is_final = artifact.target.kind.iter().any(|kind| {
+        let is_final = built.target.kind.iter().any(|kind| {
             matches!(
                 kind,
                 TargetKind::Bin | TargetKind::Example | TargetKind::CDyLib | TargetKind::StaticLib
@@ -208,16 +220,8 @@ pub fn collect_artifacts(messages: &[u8], target_dir: &Path) -> anyhow::Result<V
         if !is_final {
             continue;
         }
-        for file in artifact.filenames.iter().filter(|file| file.is_file()) {
-            let relative = file
-                .as_std_path()
-                .strip_prefix(target_dir)
-                .with_context(|| format!("{file} is outside the target directory"))?;
-            artifacts.push(Artifact {
-                path: relative.to_string_lossy().replace('\\', "/"),
-                executable: is_executable(file.as_std_path())?,
-                data: fs::read(file)?,
-            });
+        for file in built.filenames.iter().filter(|file| file.is_file()) {
+            artifacts.push(artifact(file.as_std_path(), target_dir)?);
         }
     }
     Ok(artifacts)

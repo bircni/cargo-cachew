@@ -31,6 +31,9 @@ cargo cachew run test --dry-run             # what would run, and why
 cargo cachew run test --verify              # re-run cached tasks to find stale successes
 cargo cachew run test --force               # run everything and refresh the cache
 cargo cachew run test --sandbox             # find files that tests use but nobody declared
+cargo cachew run test --affected --base main  # skip what did not change since a commit
+cargo cachew affected --base main --json    # list what changed
+cargo cachew why test core                  # which inputs changed since the last success
 cargo cachew gc --max-size-mb 1000          # also: clean, dir
 ```
 
@@ -53,6 +56,9 @@ in another checkout of the same repository:
 ```text
 cachew: run test app (changed: core:src/lib.rs, env:TZ (new))
 ```
+
+`cargo cachew why test app` shows the complete list without running anything, and `--inputs` shows
+everything that is in the key.
 
 Only successes are cached, and their output is printed again on a
 hit unless you pass `--no-replay`.
@@ -120,6 +126,9 @@ inputs = [
 ]
 ```
 
+With `--sandbox --write`, cachew adds them to `.cachew.toml` itself. Check the result, because not
+every file that a test opens matters.
+
 With `--sandbox`, all tests run while cachew watches which files of the git repository they use, or
 of the workspace if there is no repository. It fails if any of them are not part of the key, and does
 not cache those packages. It is slower than a normal run, so use it after adding tests or in a
@@ -164,6 +173,41 @@ endpoint = "https://minio.example.com"
 
 `.cachew.local.toml` is for your machine and belongs in `.gitignore`. It can only have `[cache]`
 and `[s3]`, and overrides the shared file. Environment variables override both.
+
+## Tasks that others depend on
+
+A task with `once = true` runs for the whole workspace instead of for each package. Others can depend
+on it, for example a Tauri app on its web page:
+
+```toml
+[tasks.web]
+command = ["bun", "run", "build"]
+once = true
+dir = "../web"                    # relative to the workspace root, like the other paths
+outputs = ["../web/dist"]         # cached and restored
+
+[packages.app.tasks.build]
+depends-on = ["web"]
+```
+
+`cargo cachew run build` then builds the page first if anything in `../web` has changed that git does
+not ignore, and the app only if the page is different. `inputs` replaces `dir` as the list of
+inputs, and `env` adds variables. `depends-on` can also be set for a task in general, such as in
+`[tasks.build]`. Packages that depend on `app` do not inherit it.
+
+**On a hit, the folders in `outputs` are replaced**: files that are not part of the result are
+deleted. cachew refuses outputs that contain files tracked by git.
+
+## Only what changed
+
+`cargo cachew affected --base main` lists the packages that changed since the current branch left
+`main`, and those that depend on them. It compares the same inputs as the cache, including changes
+that are not committed, but needs no earlier results. In CI, fetch enough history for it, and use
+`--json` for a job matrix. The default for `--base` is `origin/HEAD`.
+
+`run <task> --affected` skips the other packages, and assumes that they pass on the base. As `test`
+and `nextest` build all packages together, a changed `Cargo.toml` affects all of them there.
+Inputs that git does not know cannot be compared, such as generated files that it ignores.
 
 ## Caching single tests
 

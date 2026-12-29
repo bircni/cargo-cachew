@@ -1,0 +1,20 @@
+---
+source: src/test/mod.rs
+expression: command.render_long_help().to_string()
+---
+List the packages that changed since a commit, including those that depend on them
+
+Usage: affected [OPTIONS]
+
+Options:
+      --base <COMMIT>
+          The branch or commit to compare with. What counts is where the current branch left it (default: origin/HEAD)
+
+      --json
+          Print a JSON list, for example for the job matrix of a CI workflow
+
+  -h, --help
+          Print help
+
+  -V, --version
+          Print version

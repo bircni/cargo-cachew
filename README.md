@@ -120,9 +120,10 @@ inputs = [
 ]
 ```
 
-With `--sandbox`, all tests run while cachew watches which files of the workspace they use. It fails if
-any of them are not part of the key, and does not cache those packages. It is slower than a normal
-run, so use it after adding tests or in a nightly CI job. It does not block access to anything.
+With `--sandbox`, all tests run while cachew watches which files of the git repository they use, or
+of the workspace if there is no repository. It fails if any of them are not part of the key, and does
+not cache those packages. It is slower than a normal run, so use it after adding tests or in a
+nightly CI job. It does not block access to anything.
 
 - On Linux it needs `strace`, and also covers programs that the tests start and files that they
   looked for in vain, except in doctests.
@@ -132,7 +133,8 @@ run, so use it after adding tests or in a nightly CI job. It does not block acce
   `fs::copy`, because macOS does not read them for that. Use Linux where you can.
 - A test that finds a folder with `read_dir` depends on its list of files, so the suggestion is
   `folder/*`. That adds the files in it and the names of its subfolders to the key.
-- It does not see environment variables, files outside of the workspace, or what build scripts read.
+- It does not see environment variables, files outside of the repository, or what build
+  scripts read.
 
 ## Configuration
 

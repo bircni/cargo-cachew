@@ -166,3 +166,36 @@ fn the_sandbox_finds_missing_files_that_git_ignores() {
         "the file exists now"
     );
 }
+
+#[test]
+fn the_sandbox_finds_files_next_to_the_workspace() {
+    if !is_supported() {
+        return;
+    }
+    let outer = tempfile::TempDir::new().unwrap();
+    // The names of temporary folders can be links, but tests see the real ones.
+    let repository = outer.path().canonicalize().unwrap();
+    let root = repository.join("src-tauri");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::create_dir_all(repository.join("other/target")).unwrap();
+    std::fs::write(repository.join("data.txt"), "ok").unwrap();
+    std::fs::write(repository.join("other/target/CACHEDIR.TAG"), "").unwrap();
+    std::fs::write(repository.join("other/target/out"), "").unwrap();
+    std::fs::write(root.join("Cargo.toml"), crate::support::manifest("one", "")).unwrap();
+    let test = "#[test]\nfn works() { std::fs::read(\"../data.txt\").unwrap(); std::fs::read(\"../other/target/out\").unwrap(); }\n";
+    std::fs::write(root.join("src/lib.rs"), test).unwrap();
+    crate::support::git(&repository, &["init", "-q"]);
+    let output = Command::new(env!("CARGO_BIN_EXE_cargo-cachew"))
+        .args(["cachew", "run", "test", "--sandbox"])
+        .current_dir(&root)
+        .env_remove("CARGO_TARGET_DIR")
+        .env_remove("GITHUB_STEP_SUMMARY")
+        .env("CARGO_BUILD_JOBS", "2")
+        .env("CACHEW_CACHE_DIR", outer.path().join("cache"))
+        .output()
+        .unwrap();
+    let shown = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{shown}");
+    assert!(shown.contains("\"../data.txt\","), "{shown}");
+    assert!(!shown.contains("other/target"), "{shown}");
+}

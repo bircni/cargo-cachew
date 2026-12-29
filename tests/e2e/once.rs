@@ -72,6 +72,8 @@ fn the_same_outputs_do_not_run_dependents_again() {
     workspace
         .cachew(&run)
         .assert_ok(&["run web", "cached build app"]);
+    let output = workspace.cachew(&["why", "web"]);
+    assert_eq!(output.stdout, "web: cached\n");
 }
 
 #[test]

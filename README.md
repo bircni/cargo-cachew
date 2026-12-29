@@ -31,6 +31,7 @@ cargo cachew run test --dry-run             # what would run, and why
 cargo cachew run test --verify              # re-run cached tasks to find stale successes
 cargo cachew run test --force               # run everything and refresh the cache
 cargo cachew run test --sandbox             # find files that tests use but nobody declared
+cargo cachew why test core                  # which inputs changed since the last success
 cargo cachew gc --max-size-mb 1000          # also: clean, dir
 ```
 
@@ -53,6 +54,9 @@ in another checkout of the same repository:
 ```text
 cachew: run test app (changed: core:src/lib.rs, env:TZ (new))
 ```
+
+`cargo cachew why test app` shows the complete list without running anything, and `--inputs` shows
+everything that is in the key.
 
 Only successes are cached, and their output is printed again on a
 hit unless you pass `--no-replay`.

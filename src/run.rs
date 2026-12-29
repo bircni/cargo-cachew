@@ -28,6 +28,9 @@ use crate::{
 };
 
 mod once;
+mod why;
+
+pub use why::why;
 
 /// Runs the requested tasks and returns whether all of them succeeded.
 pub fn run(args: &RunArgs) -> anyhow::Result<bool> {

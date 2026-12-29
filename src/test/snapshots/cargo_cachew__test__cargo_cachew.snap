@@ -8,6 +8,7 @@ Usage: cargo cachew <COMMAND>
 
 Commands:
   run    Run tasks for workspace packages, reusing cached successes
+  why    Show the inputs of a task that changed since its last success
   gc     Delete the least recently used local entries above a size limit
   clean  Delete all local entries
   dir    Print the local cache directory

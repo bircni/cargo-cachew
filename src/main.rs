@@ -51,6 +51,7 @@ fn real_main() -> anyhow::Result<bool> {
     let cli = Cli::parse_from(strip_cargo_subcommand(env::args_os()));
     match cli.command {
         Command::Run(args) => run::run(&args),
+        Command::Why(args) => run::why(&args),
         Command::Gc { max_size_mb } => {
             let removed = local_cache()?
                 .gc(max_size_mb.map_or_else(|| store::max_size_mb(&config()?), Ok)?)?;

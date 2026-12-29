@@ -1,0 +1,36 @@
+---
+source: src/test/mod.rs
+expression: command.render_long_help().to_string()
+---
+Show the inputs of a task that changed since its last success
+
+Usage: why [OPTIONS] <TASK> [NAME] [-- <ARGS>...]
+
+Arguments:
+  <TASK>
+          The task
+
+  [NAME]
+          The package, unless the task runs once for all of them
+
+  [ARGS]...
+          Extra arguments of the run
+
+Options:
+      --inputs
+          List all inputs with their hashes
+
+  -p, --package <PACKAGE>
+          The packages of the run that this is about, like for `run` (default: all)
+
+      --exclude <EXCLUDE>
+          Packages that the run skips
+
+      --isolated
+          For a run with --isolated
+
+  -h, --help
+          Print help
+
+  -V, --version
+          Print version

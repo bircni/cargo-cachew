@@ -12,6 +12,8 @@ pub struct Cli {
 pub enum Command {
     /// Run tasks for workspace packages, reusing cached successes
     Run(RunArgs),
+    /// Show the inputs of a task that changed since its last success
+    Why(WhyArgs),
     /// Delete the least recently used local entries above a size limit
     Gc {
         /// Overrides the configured limit
@@ -24,7 +26,7 @@ pub enum Command {
     Dir,
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Default, Args)]
 #[expect(clippy::struct_excessive_bools, reason = "independent CLI flags")]
 pub struct RunArgs {
     /// Tasks to run: test, nextest, clippy, check, build, or one defined in
@@ -61,6 +63,29 @@ pub struct RunArgs {
     #[arg(long)]
     pub no_replay: bool,
     /// Extra arguments for the task's command (requires a single task)
+    #[arg(last = true)]
+    pub args: Vec<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct WhyArgs {
+    /// The task
+    pub task: String,
+    /// The package, unless the task runs once for all of them
+    pub name: Option<String>,
+    /// List all inputs with their hashes
+    #[arg(long)]
+    pub inputs: bool,
+    /// The packages of the run that this is about, like for `run` (default: all)
+    #[arg(short, long)]
+    pub package: Vec<String>,
+    /// Packages that the run skips
+    #[arg(long)]
+    pub exclude: Vec<String>,
+    /// For a run with --isolated
+    #[arg(long)]
+    pub isolated: bool,
+    /// Extra arguments of the run
     #[arg(last = true)]
     pub args: Vec<String>,
 }

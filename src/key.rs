@@ -234,6 +234,12 @@ impl Key {
         (Self::new(inputs), new)
     }
 
+    /// All inputs with their hashes.
+    pub fn inputs(&self) -> impl Iterator<Item = (&str, &str)> {
+        let inputs = self.inputs.iter();
+        inputs.map(|(label, hash)| (label.as_str(), hash.as_str()))
+    }
+
     /// All files in the key, given the folders of the local packages by label.
     pub fn files(&self, root: &Path, folders: &BTreeMap<String, &Path>) -> BTreeSet<PathBuf> {
         self.inputs
